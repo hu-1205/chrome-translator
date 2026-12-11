@@ -20,6 +20,7 @@ import type {
   SyncStorageSchema,
   TabTranslationState,
   TranslateResultPayload,
+  UsageStats,
 } from '../../utils/types';
 import { isDomainInList } from '../content/domain';
 
@@ -49,6 +50,8 @@ const quickResultWrap = requireEl<HTMLDivElement>('quick-result-wrap');
 const quickResultText = requireEl<HTMLDivElement>('quick-result-text');
 const quickResultMeta = requireEl<HTMLSpanElement>('quick-result-meta');
 const btnCopyQuick = requireEl<HTMLButtonElement>('btn-copy-quick');
+const usageBar = requireEl<HTMLElement>('usage-bar');
+const usageBarText = requireEl<HTMLSpanElement>('usage-bar-text');
 const modeButtons = Array.from(
   document.querySelectorAll<HTMLButtonElement>('.seg-btn[data-mode]'),
 );
@@ -120,7 +123,7 @@ function renderUI(): void {
       ? '当前页已翻译'
       : '划词与整页就绪';
 
-  btnPageTranslate.textContent = isTranslated ? '还原当前网页' : '整页双语翻译';
+  btnPageTranslate.textContent = isTranslated ? '↺ 还原当前网页' : '整页双语翻译';
   btnPageTranslate.classList.toggle('is-restore', isTranslated);
   btnPageTranslate.disabled = !activeHostname || !currentSettings.general.enabled;
 
@@ -151,6 +154,31 @@ function renderUI(): void {
     checkDisableDomain.disabled = true;
     checkAutoDomain.checked = false;
     checkDisableDomain.checked = false;
+  }
+}
+
+function formatCompactTokens(n: number): string {
+  if (n >= 1_000_000) return `${(n / 1_000_000).toFixed(2)}M`;
+  if (n >= 1000) return `${(n / 1000).toFixed(1)}k`;
+  return String(n);
+}
+
+async function refreshUsageBar(): Promise<void> {
+  try {
+    const msg: RuntimeMessage = { type: 'GET_USAGE_STATS' };
+    const res = (await chrome.runtime.sendMessage(
+      msg,
+    )) as RuntimeResponse<UsageStats> | undefined;
+    if (!res?.ok) return;
+    const { today } = res.data;
+    const parts: string[] = [`今日 ${formatCompactTokens(today.totalTokens)} Token`];
+    if (today.cachedPromptTokens > 0) {
+      parts.push(`命中折扣 ${formatCompactTokens(today.cachedPromptTokens)}`);
+    }
+    parts.push(`缓存省 ${today.localCacheHits} 次`);
+    usageBarText.textContent = parts.join(' · ');
+  } catch {
+    // 忽略瞬时读取失败
   }
 }
 
@@ -413,11 +441,20 @@ function bindEvents(): void {
 
   btnCopyQuick.addEventListener('click', async () => {
     if (!lastQuickResult) return;
-    await navigator.clipboard.writeText(lastQuickResult);
-    btnCopyQuick.textContent = '已复制';
+    try {
+      await navigator.clipboard.writeText(lastQuickResult);
+      btnCopyQuick.textContent = '已复制';
+    } catch {
+      btnCopyQuick.textContent = '复制失败';
+    }
     setTimeout(() => {
       btnCopyQuick.textContent = '复制';
     }, 1200);
+  });
+
+  usageBar.addEventListener('click', () => {
+    const url = chrome.runtime.getURL('options.html#data');
+    void chrome.tabs.create({ url });
   });
 
   chrome.storage.onChanged.addListener((_changes, areaName) => {
@@ -428,13 +465,19 @@ function bindEvents(): void {
       });
     } else if (areaName === 'session') {
       void loadActiveTabInfo().then(() => renderUI());
+    } else if (areaName === 'local') {
+      void refreshUsageBar();
     }
   });
 }
 
 async function init(): Promise<void> {
   populateSelectOptions();
-  [currentSettings] = await Promise.all([getSyncSettings(), loadActiveTabInfo()]);
+  [currentSettings] = await Promise.all([
+    getSyncSettings(),
+    loadActiveTabInfo(),
+    refreshUsageBar(),
+  ]);
   bindEvents();
   renderUI();
 }

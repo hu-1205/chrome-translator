@@ -123,11 +123,35 @@ export interface TranslationCacheEntry {
 
 export type TranslationCacheMap = Record<string, TranslationCacheEntry>;
 
+export interface TokenUsageDelta {
+  promptTokens: number;
+  completionTokens: number;
+  totalTokens: number;
+  /** 服务端 Prompt Cache 命中 Token（如 DeepSeek prompt_cache_hit_tokens / OpenAI cached_tokens） */
+  cachedPromptTokens: number;
+}
+
+export interface UsageBucket {
+  requests: number;
+  promptTokens: number;
+  completionTokens: number;
+  totalTokens: number;
+  cachedPromptTokens: number;
+  localCacheHits: number;
+}
+
+export interface UsageStats {
+  todayDate: string;
+  today: UsageBucket;
+  total: UsageBucket;
+}
+
 export interface LocalStorageSchema {
   engineConfigs: EngineConfigMap;
   cacheSettings: CacheSettings;
   glossary: GlossaryEntry[];
   translationCache: TranslationCacheMap;
+  usageStats: UsageStats;
 }
 
 // ==================== chrome.storage.session ====================
@@ -193,6 +217,15 @@ export interface EngineConnectionTestResult {
   error?: SerializedTranslatorError;
 }
 
+export interface TranslateBatchRequestParams {
+  items: Array<{ id: string; text: string }>;
+  sourceLang: LanguageCode;
+  targetLang: LanguageCode;
+  engineConfig: EngineConfig;
+  glossary?: GlossaryEntry[];
+  signal?: AbortSignal;
+}
+
 export interface TranslatorAdapter {
   readonly id: EngineId;
   readonly name: string;
@@ -200,6 +233,12 @@ export interface TranslatorAdapter {
   translate(params: TranslateRequestParams): Promise<{
     translatedText: string;
     detectedSourceLang?: LanguageCode;
+    usage?: TokenUsageDelta;
+  }>;
+  /** 可选：单次请求合并翻译多段文本（如 LLM 批量翻译），大幅降低 Token 与延迟 */
+  translateBatch?(params: TranslateBatchRequestParams): Promise<{
+    translations: Record<string, string>;
+    usage?: TokenUsageDelta;
   }>;
   testConnection(config: EngineConfig): Promise<{
     sampleOutput: string;
@@ -254,6 +293,12 @@ export type RuntimeMessage =
     }
   | {
       type: 'GET_CACHE_STATS';
+    }
+  | {
+      type: 'GET_USAGE_STATS';
+    }
+  | {
+      type: 'RESET_USAGE_STATS';
     };
 
 /** 后台主动向 Content Script 下发的指令消息 */

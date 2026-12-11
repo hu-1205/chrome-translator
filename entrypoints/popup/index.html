@@ -62,9 +62,21 @@
             <button type="button" class="seg-btn active" data-mode="bilingual">双语</button>
             <button type="button" class="seg-btn" data-mode="replace">仅译文</button>
           </div>
+          <span
+            class="help-tip help-tip--right"
+            tabindex="0"
+            data-tip="一键翻译当前网页正文或无损还原，自动跳过代码块与输入框；右侧可随时切换「双语对照」或「仅看译文」。"
+          >?</span>
         </div>
         <div class="strategy-row">
-          <span class="strategy-label">翻译级别</span>
+          <span class="label-with-tip">
+            <span class="strategy-label">翻译级别</span>
+            <span
+              class="help-tip"
+              tabindex="0"
+              data-tip="全量：立即翻译整页；智能渐进：预加载当前屏上下250px；滚到哪翻哪：仅翻当前窗口且停留220ms触发，最省Token。"
+            >?</span>
+          </span>
           <div class="segmented segmented--sm" role="group" aria-label="整页翻译加载策略">
             <button type="button" class="seg-btn" data-strategy="full" title="触发后直接翻译整页全部段落">
               全量
@@ -83,7 +95,14 @@
       <!-- 引擎与语言对 -->
       <section class="card">
         <div class="field-row">
-          <label class="field-label" for="select-engine">引擎</label>
+          <span class="label-with-tip">
+            <label class="field-label" for="select-engine">引擎</label>
+            <span
+              class="help-tip"
+              tabindex="0"
+              data-tip="划词、整页与快捷查词共用当前引擎。API Key 仅存本机；未配置 Key 时自动走内置 Mock 调试。"
+            >?</span>
+          </span>
           <select id="select-engine" class="select-input"></select>
           <button type="button" class="pill-btn" id="btn-config-engine" title="配置 API Key 与接口地址">
             配置 Key
@@ -112,7 +131,14 @@
       <!-- 当前站点快捷规则 -->
       <section class="card" id="site-rules-card">
         <div class="site-header">
-          <span class="section-label">当前站点</span>
+          <span class="label-with-tip">
+            <span class="section-label">当前站点</span>
+            <span
+              class="help-tip"
+              tabindex="0"
+              data-tip="按域名配置自动整页翻译或完全禁用小胡翻译，两项互斥，实时生效无需刷新。"
+            >?</span>
+          </span>
           <span class="domain-pill" id="current-domain">--</span>
         </div>
         <div class="site-toggles">
@@ -136,7 +162,14 @@
       <!-- 快捷查词 -->
       <section class="card">
         <div class="quick-header">
-          <span class="section-label">快捷查词</span>
+          <span class="label-with-tip">
+            <span class="section-label">快捷查词</span>
+            <span
+              class="help-tip"
+              tabindex="0"
+              data-tip="随时输入单词或句子快速翻译，支持 Ctrl+Enter 发送，结果自动复用本地缓存。"
+            >?</span>
+          </span>
           <button type="button" class="pill-btn pill-btn--primary" id="btn-quick-translate">
             翻译
           </button>
@@ -155,6 +188,12 @@
           </div>
         </div>
       </section>
+
+      <!-- 底部轻量 Token 用量条 -->
+      <footer class="usage-bar" id="usage-bar" title="点击前往设置页查看详细 Token 用量统计">
+        <span id="usage-bar-text">今日 0 Token · 缓存省 0 次</span>
+        <span class="usage-bar-link">详情 ›</span>
+      </footer>
     </div>
 
     <script type="module" src="./main.ts"></script>

@@ -9,6 +9,7 @@
  */
 
 import {
+  buildCacheKey,
   clearTranslationCache,
   ensureDefaultStorageInitialized,
   getCachedTranslation,
@@ -18,7 +19,11 @@ import {
   getSyncSettings,
   getTabState,
   getTranslationCacheStats,
+  getUsageStats,
+  recordUsageStats,
+  resetUsageStats,
   setCachedTranslation,
+  setCachedTranslationsBatch,
   setRateLimitUntil,
   setTabState,
 } from '../utils/storage';
@@ -50,6 +55,11 @@ interface ConcurrencyBucket {
 }
 
 const engineBuckets = new Map<EngineId, ConcurrencyBucket>();
+
+/**
+ * 进程内飞行中请求复用表（仅限当前活跃 SW 周期，防止同页/并发重复文本二次计费）
+ */
+const inFlightRequests = new Map<string, Promise<TranslateResultPayload>>();
 
 function acquireSlot(engineId: EngineId, maxConcurrency: number): Promise<void> {
   const limit = Math.max(1, Math.min(20, Math.floor(maxConcurrency || 3)));
@@ -130,7 +140,7 @@ async function executeEngineTranslate(params: {
 
   for (let attempt = 1; attempt <= maxAttempts; attempt += 1) {
     try {
-      return await runWithConcurrency(engineId, engineConfig.maxConcurrency, () =>
+      const result = await runWithConcurrency(engineId, engineConfig.maxConcurrency, () =>
         adapter.translate({
           text,
           sourceLang,
@@ -139,6 +149,16 @@ async function executeEngineTranslate(params: {
           glossary,
         }),
       );
+      if (engineId !== 'mock') {
+        void recordUsageStats({
+          requests: 1,
+          promptTokens: result.usage?.promptTokens ?? 0,
+          completionTokens: result.usage?.completionTokens ?? 0,
+          totalTokens: result.usage?.totalTokens ?? 0,
+          cachedPromptTokens: result.usage?.cachedPromptTokens ?? 0,
+        });
+      }
+      return result;
     } catch (err) {
       lastError = err;
       const normalized = normalizeTranslatorError(err, engineId);
@@ -169,6 +189,24 @@ function hasRequiredCredentials(engineId: EngineId, config: EngineConfig): boole
     return Boolean((config.appId ?? '').trim() && config.apiKey.trim());
   }
   return Boolean(config.apiKey.trim());
+}
+
+/**
+ * 构建缓存上下文指纹：包含模型名、系统提示词与术语表，
+ * 确保修改模型/提示词/术语表后不会错误命中旧缓存。
+ */
+function buildContextFingerprint(
+  engineId: EngineId,
+  config: EngineConfig,
+  glossary: GlossaryEntry[],
+): string {
+  const glossaryPart = glossary
+    .map((g) => `${g.source}=${g.target}:${g.caseSensitive ? 1 : 0}`)
+    .join('|');
+  if (engineId === 'openai-compatible') {
+    return `m:${config.model.trim()}|p:${config.systemPrompt.trim()}|g:${glossaryPart}`;
+  }
+  return `m:${config.model.trim()}|g:${glossaryPart}`;
 }
 
 /**
@@ -212,10 +250,24 @@ async function handleTranslateText(payload: {
         : `${requestedAdapter.name} 未配置 API Key，已自动切换至内置 Mock 引擎`;
   }
 
+  const effectiveConfig =
+    effectiveEngineId === requestedEngineId
+      ? requestedConfig
+      : await getEngineConfig(effectiveEngineId);
+
+  const contextFingerprint = buildContextFingerprint(effectiveEngineId, effectiveConfig, glossary);
+  const cacheKey = buildCacheKey(effectiveEngineId, targetLang, text, contextFingerprint);
+
   // 1. 优先查本地翻译缓存
   if (!payload.bypassCache) {
-    const cached = await getCachedTranslation(effectiveEngineId, targetLang, text);
+    const cached = await getCachedTranslation(
+      effectiveEngineId,
+      targetLang,
+      text,
+      contextFingerprint,
+    );
     if (cached !== null) {
+      void recordUsageStats({ localCacheHits: 1 });
       return {
         translatedText: cached,
         engineId: effectiveEngineId,
@@ -224,79 +276,102 @@ async function handleTranslateText(payload: {
         fallbackReason,
       };
     }
+
+    // 1.5 飞行中请求复用：相同文本正在请求时直接共享结果，0 额外消耗
+    const existingFlight = inFlightRequests.get(cacheKey);
+    if (existingFlight) {
+      return existingFlight;
+    }
   }
 
-  const effectiveConfig =
-    effectiveEngineId === requestedEngineId
-      ? requestedConfig
-      : await getEngineConfig(effectiveEngineId);
+  // 2. 调用主引擎（失败时仅允许降级到其他真实可用引擎，严禁降级到 Mock 污染网页与缓存）
+  const runRequest = async (): Promise<TranslateResultPayload> => {
+    try {
+      const output = await executeEngineTranslate({
+        engineId: effectiveEngineId,
+        text,
+        sourceLang,
+        targetLang,
+        engineConfig: effectiveConfig,
+        glossary,
+      });
 
-  // 2. 调用主引擎（失败时尝试按 fallbackEngineId 降级）
-  try {
-    const output = await executeEngineTranslate({
-      engineId: effectiveEngineId,
-      text,
-      sourceLang,
-      targetLang,
-      engineConfig: effectiveConfig,
-      glossary,
-    });
+      await setCachedTranslation(
+        effectiveEngineId,
+        targetLang,
+        text,
+        output.translatedText,
+        contextFingerprint,
+      );
 
-    await setCachedTranslation(effectiveEngineId, targetLang, text, output.translatedText);
+      return {
+        translatedText: output.translatedText,
+        detectedSourceLang: output.detectedSourceLang,
+        engineId: effectiveEngineId,
+        fromCache: false,
+        usedFallback,
+        fallbackReason,
+      };
+    } catch (primaryErr) {
+      const primaryNormalized = normalizeTranslatorError(primaryErr, effectiveEngineId);
+      const fallbackEngineId = syncSettings.general.fallbackEngineId;
 
-    return {
-      translatedText: output.translatedText,
-      detectedSourceLang: output.detectedSourceLang,
-      engineId: effectiveEngineId,
-      fromCache: false,
-      usedFallback,
-      fallbackReason,
-    };
-  } catch (primaryErr) {
-    const primaryNormalized = normalizeTranslatorError(primaryErr, effectiveEngineId);
-    const fallbackEngineId = syncSettings.general.fallbackEngineId;
+      if (
+        fallbackEngineId &&
+        fallbackEngineId !== effectiveEngineId &&
+        fallbackEngineId !== 'mock'
+      ) {
+        const fallbackAdapter = getTranslatorAdapter(fallbackEngineId);
+        const fallbackConfig = await getEngineConfig(fallbackEngineId);
+        const canUseFallback = hasRequiredCredentials(fallbackEngineId, fallbackConfig);
 
-    if (fallbackEngineId && fallbackEngineId !== effectiveEngineId) {
-      const fallbackAdapter = getTranslatorAdapter(fallbackEngineId);
-      const fallbackConfig = await getEngineConfig(fallbackEngineId);
-      const canUseFallback = hasRequiredCredentials(fallbackEngineId, fallbackConfig);
-
-      if (canUseFallback) {
-        try {
-          const fallbackOutput = await executeEngineTranslate({
-            engineId: fallbackEngineId,
-            text,
-            sourceLang,
-            targetLang,
-            engineConfig: fallbackConfig,
-            glossary,
-          });
-          await setCachedTranslation(
-            fallbackEngineId,
-            targetLang,
-            text,
-            fallbackOutput.translatedText,
-          );
-          return {
-            translatedText: fallbackOutput.translatedText,
-            detectedSourceLang: fallbackOutput.detectedSourceLang,
-            engineId: fallbackEngineId,
-            fromCache: false,
-            usedFallback: true,
-            fallbackReason: `主引擎失败（${primaryNormalized.message}），已降级至 ${fallbackAdapter.name}`,
-          };
-        } catch {
-          // 降级也失败时仍抛出主引擎错误，便于定位根因
+        if (canUseFallback) {
+          try {
+            const fallbackOutput = await executeEngineTranslate({
+              engineId: fallbackEngineId,
+              text,
+              sourceLang,
+              targetLang,
+              engineConfig: fallbackConfig,
+              glossary,
+            });
+            // 降级结果不写入主引擎缓存，避免污染主引擎历史记录
+            return {
+              translatedText: fallbackOutput.translatedText,
+              detectedSourceLang: fallbackOutput.detectedSourceLang,
+              engineId: fallbackEngineId,
+              fromCache: false,
+              usedFallback: true,
+              fallbackReason: `主引擎失败（${primaryNormalized.message}），已降级至 ${fallbackAdapter.name}`,
+            };
+          } catch {
+            // 降级也失败时仍抛出主引擎错误，便于定位根因
+          }
         }
       }
-    }
 
-    throw new TranslatorError(primaryNormalized);
+      throw new TranslatorError(primaryNormalized);
+    }
+  };
+
+  const promise = runRequest();
+  if (!payload.bypassCache) {
+    inFlightRequests.set(cacheKey, promise);
+  }
+  try {
+    return await promise;
+  } finally {
+    if (inFlightRequests.get(cacheKey) === promise) {
+      inFlightRequests.delete(cacheKey);
+    }
   }
 }
 
 /**
- * 批量翻译入口（供整页双语翻译调用，每条独立容错并遵循并发限制）
+ * 批量翻译入口（供整页双语翻译调用）：
+ * - 先统一查缓存
+ * - 若当前引擎支持 translateBatch（如 OpenAI 兼容接口）且未命中项 >= 2，合并为单次请求大幅省 Token 提速
+ * - 批量结果合并单次写缓存，防止并发覆写；若合并解析失败自动回退逐条翻译
  */
 async function handleTranslateBatch(payload: {
   items: Array<{ id: string; text: string }>;
@@ -305,25 +380,322 @@ async function handleTranslateBatch(payload: {
   engineId?: EngineId;
   bypassCache?: boolean;
 }): Promise<BatchTranslateItemResult[]> {
-  const tasks = payload.items.map(async (item): Promise<BatchTranslateItemResult> => {
-    try {
-      const data = await handleTranslateText({
+  if (payload.items.length === 0) return [];
+
+  const [syncSettings, glossary] = await Promise.all([getSyncSettings(), getGlossary()]);
+  const sourceLang = payload.sourceLang ?? syncSettings.general.sourceLang;
+  const targetLang = payload.targetLang ?? syncSettings.general.targetLang;
+  const requestedEngineId = payload.engineId ?? syncSettings.general.activeEngineId;
+
+  let effectiveEngineId: EngineId = requestedEngineId;
+  let usedFallback = false;
+  let fallbackReason: string | undefined;
+
+  const requestedAdapter = getTranslatorAdapter(requestedEngineId);
+  const requestedConfig = await getEngineConfig(requestedEngineId);
+
+  if (!hasRequiredCredentials(requestedEngineId, requestedConfig)) {
+    effectiveEngineId = 'mock';
+    usedFallback = requestedEngineId !== 'mock';
+    fallbackReason =
+      requestedEngineId === 'baidu'
+        ? `${requestedAdapter.name} 未配置 APP ID 或密钥，已自动切换至内置 Mock 引擎`
+        : `${requestedAdapter.name} 未配置 API Key，已自动切换至内置 Mock 引擎`;
+  }
+
+  const effectiveConfig =
+    effectiveEngineId === requestedEngineId
+      ? requestedConfig
+      : await getEngineConfig(effectiveEngineId);
+  const effectiveAdapter = getTranslatorAdapter(effectiveEngineId);
+  const contextFingerprint = buildContextFingerprint(effectiveEngineId, effectiveConfig, glossary);
+
+  const resultById = new Map<string, BatchTranslateItemResult>();
+  const uncachedItems: Array<{ id: string; text: string }> = [];
+  let batchCacheHits = 0;
+
+  // 1. 批量检查缓存
+  await Promise.all(
+    payload.items.map(async (item) => {
+      const trimmed = item.text.trim();
+      if (!trimmed) {
+        resultById.set(item.id, {
+          id: item.id,
+          ok: false,
+          error: { code: 'EMPTY_TEXT', message: '待翻译文本为空', retryable: false },
+        });
+        return;
+      }
+      if (!payload.bypassCache) {
+        const cached = await getCachedTranslation(
+          effectiveEngineId,
+          targetLang,
+          trimmed,
+          contextFingerprint,
+        );
+        if (cached !== null) {
+          batchCacheHits += 1;
+          resultById.set(item.id, {
+            id: item.id,
+            ok: true,
+            data: {
+              translatedText: cached,
+              engineId: effectiveEngineId,
+              fromCache: true,
+              usedFallback,
+              fallbackReason,
+            },
+          });
+          return;
+        }
+      }
+      uncachedItems.push({ id: item.id, text: trimmed });
+    }),
+  );
+
+  if (batchCacheHits > 0) {
+    void recordUsageStats({ localCacheHits: batchCacheHits });
+  }
+
+  // 1.5 同批次文本去重 + 飞行中请求复用（避免同页重复短语重复计费）
+  interface UniqueGroup {
+    cacheKey: string;
+    primaryId: string;
+    text: string;
+    itemIds: string[];
+  }
+  const uniqueGroupByKey = new Map<string, UniqueGroup>();
+  const sharedFlightPromises: Promise<void>[] = [];
+
+  for (const item of uncachedItems) {
+    const key = buildCacheKey(effectiveEngineId, targetLang, item.text, contextFingerprint);
+    const existingGroup = uniqueGroupByKey.get(key);
+    if (existingGroup) {
+      existingGroup.itemIds.push(item.id);
+      continue;
+    }
+
+    const existingFlight = !payload.bypassCache ? inFlightRequests.get(key) : undefined;
+    if (existingFlight) {
+      const group: UniqueGroup = {
+        cacheKey: key,
+        primaryId: item.id,
         text: item.text,
-        sourceLang: payload.sourceLang,
-        targetLang: payload.targetLang,
-        engineId: payload.engineId,
-        bypassCache: payload.bypassCache,
-      });
-      return { id: item.id, ok: true, data };
-    } catch (err) {
-      return {
+        itemIds: [item.id],
+      };
+      uniqueGroupByKey.set(key, group);
+      sharedFlightPromises.push(
+        existingFlight
+          .then((data) => {
+            for (const id of group.itemIds) {
+              resultById.set(id, { id, ok: true, data });
+            }
+          })
+          .catch((err) => {
+            const normalized = normalizeTranslatorError(err, effectiveEngineId);
+            for (const id of group.itemIds) {
+              resultById.set(id, { id, ok: false, error: normalized });
+            }
+          }),
+      );
+      continue;
+    }
+
+    uniqueGroupByKey.set(key, {
+      cacheKey: key,
+      primaryId: item.id,
+      text: item.text,
+      itemIds: [item.id],
+    });
+  }
+
+  // 筛选出需要新发请求的唯一文本组
+  const newUniqueGroups = Array.from(uniqueGroupByKey.values()).filter(
+    (g) => !inFlightRequests.has(g.cacheKey),
+  );
+
+  // 2. 支持原生合并批量的引擎（如 OpenAI 兼容接口、百度翻译）一次合并请求
+  const remainingForSingle: UniqueGroup[] = [];
+  if (effectiveAdapter.translateBatch && newUniqueGroups.length >= 2) {
+    const rateLimitUntil = await getRateLimitUntil(effectiveEngineId);
+    if (rateLimitUntil > Date.now()) {
+      remainingForSingle.push(...newUniqueGroups);
+    } else {
+      // 注册飞行中占位 Promise，让并发到达的其他批次直接共享本次批量结果
+      const deferredResolvers = new Map<
+        string,
+        {
+          resolve: (v: TranslateResultPayload) => void;
+          reject: (e: unknown) => void;
+          promise: Promise<TranslateResultPayload>;
+        }
+      >();
+
+      if (!payload.bypassCache) {
+        for (const group of newUniqueGroups) {
+          let resolveFn!: (v: TranslateResultPayload) => void;
+          let rejectFn!: (e: unknown) => void;
+          const p = new Promise<TranslateResultPayload>((res, rej) => {
+            resolveFn = res;
+            rejectFn = rej;
+          });
+          // 防止无外部监听者时的 unhandledRejection
+          p.catch(() => {});
+          deferredResolvers.set(group.cacheKey, {
+            resolve: resolveFn,
+            reject: rejectFn,
+            promise: p,
+          });
+          inFlightRequests.set(group.cacheKey, p);
+        }
+      }
+
+      try {
+        const batchRes = await runWithConcurrency(
+          effectiveEngineId,
+          effectiveConfig.maxConcurrency,
+          () =>
+            effectiveAdapter.translateBatch!({
+              items: newUniqueGroups.map((g) => ({ id: g.primaryId, text: g.text })),
+              sourceLang,
+              targetLang,
+              engineConfig: effectiveConfig,
+              glossary,
+            }),
+        );
+        const batchMap = batchRes.translations;
+
+        if (effectiveEngineId !== 'mock') {
+          void recordUsageStats({
+            requests: 1,
+            promptTokens: batchRes.usage?.promptTokens ?? 0,
+            completionTokens: batchRes.usage?.completionTokens ?? 0,
+            totalTokens: batchRes.usage?.totalTokens ?? 0,
+            cachedPromptTokens: batchRes.usage?.cachedPromptTokens ?? 0,
+          });
+        }
+
+        const toCache: Array<{
+          engineId: EngineId;
+          targetLang: LanguageCode;
+          text: string;
+          translatedText: string;
+          contextFingerprint: string;
+        }> = [];
+
+        for (const group of newUniqueGroups) {
+          const translated = batchMap[group.primaryId];
+          const deferred = deferredResolvers.get(group.cacheKey);
+          if (translated) {
+            const payloadData: TranslateResultPayload = {
+              translatedText: translated,
+              engineId: effectiveEngineId,
+              fromCache: false,
+              usedFallback,
+              fallbackReason,
+            };
+            for (const id of group.itemIds) {
+              resultById.set(id, { id, ok: true, data: payloadData });
+            }
+            deferred?.resolve(payloadData);
+            toCache.push({
+              engineId: effectiveEngineId,
+              targetLang,
+              text: group.text,
+              translatedText: translated,
+              contextFingerprint,
+            });
+          } else {
+            // 某条在合并响应中缺失，释放飞行中占位并回退单条补翻
+            if (deferred && inFlightRequests.get(group.cacheKey) === deferred.promise) {
+              inFlightRequests.delete(group.cacheKey);
+            }
+            remainingForSingle.push(group);
+          }
+        }
+
+        if (toCache.length > 0) {
+          await setCachedTranslationsBatch(toCache);
+        }
+      } catch (err) {
+        const normalized = normalizeTranslatorError(err, effectiveEngineId);
+        if (normalized.code === 'RATE_LIMITED') {
+          await setRateLimitUntil(
+            effectiveEngineId,
+            Date.now() + (normalized.retryAfterMs ?? 15_000),
+          );
+          for (const group of newUniqueGroups) {
+            for (const id of group.itemIds) {
+              resultById.set(id, { id, ok: false, error: normalized });
+            }
+            deferredResolvers.get(group.cacheKey)?.reject(err);
+          }
+        } else if (normalized.code === 'AUTH_ERROR') {
+          for (const group of newUniqueGroups) {
+            for (const id of group.itemIds) {
+              resultById.set(id, { id, ok: false, error: normalized });
+            }
+            deferredResolvers.get(group.cacheKey)?.reject(err);
+          }
+        } else {
+          // 格式解析失败或偶发超时，释放飞行中占位并优雅回退逐条翻译
+          for (const group of newUniqueGroups) {
+            const deferred = deferredResolvers.get(group.cacheKey);
+            if (deferred && inFlightRequests.get(group.cacheKey) === deferred.promise) {
+              inFlightRequests.delete(group.cacheKey);
+            }
+            remainingForSingle.push(group);
+          }
+        }
+      } finally {
+        for (const [key, deferred] of deferredResolvers.entries()) {
+          if (inFlightRequests.get(key) === deferred.promise) {
+            inFlightRequests.delete(key);
+          }
+        }
+      }
+    }
+  } else {
+    remainingForSingle.push(...newUniqueGroups);
+  }
+
+  // 3. 逐条处理剩余未命中唯一文本组，并扇出给所有同文本 itemIds
+  if (remainingForSingle.length > 0) {
+    await Promise.all(
+      remainingForSingle.map(async (group) => {
+        try {
+          const data = await handleTranslateText({
+            text: group.text,
+            sourceLang,
+            targetLang,
+            engineId: requestedEngineId,
+            bypassCache: payload.bypassCache,
+          });
+          for (const id of group.itemIds) {
+            resultById.set(id, { id, ok: true, data });
+          }
+        } catch (err) {
+          const normalized = normalizeTranslatorError(err, effectiveEngineId);
+          for (const id of group.itemIds) {
+            resultById.set(id, { id, ok: false, error: normalized });
+          }
+        }
+      }),
+    );
+  }
+
+  if (sharedFlightPromises.length > 0) {
+    await Promise.all(sharedFlightPromises);
+  }
+
+  return payload.items.map(
+    (item) =>
+      resultById.get(item.id) ?? {
         id: item.id,
         ok: false,
-        error: normalizeTranslatorError(err, payload.engineId),
-      };
-    }
-  });
-  return Promise.all(tasks);
+        error: { code: 'UNKNOWN_ERROR', message: '未获取到翻译结果', retryable: true },
+      },
+  );
 }
 
 /**
@@ -420,6 +792,14 @@ async function dispatchRuntimeMessage(
       }
       case 'GET_CACHE_STATS': {
         const stats = await getTranslationCacheStats();
+        return { ok: true, data: stats };
+      }
+      case 'GET_USAGE_STATS': {
+        const stats = await getUsageStats();
+        return { ok: true, data: stats };
+      }
+      case 'RESET_USAGE_STATS': {
+        const stats = await resetUsageStats();
         return { ok: true, data: stats };
       }
       default: {

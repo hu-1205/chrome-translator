@@ -92,12 +92,13 @@ const BLOCK_CANDIDATE_TAGS = new Set([
   'article',
 ]);
 
-const BATCH_SIZE = 4;
+const MAX_BATCH_ITEMS = 16;
+const MAX_BATCH_CHARS = 2400;
 const MAX_BLOCKS_PER_PAGE = 600;
 const MAX_BLOCK_TEXT_LENGTH = 2000;
 const MUTATION_DEBOUNCE_MS = 320;
-const QUEUE_FLUSH_DEBOUNCE_MS = 60;
-const VIEWPORT_DWELL_MS = 150;
+const QUEUE_FLUSH_DEBOUNCE_MS = 80;
+const VIEWPORT_DWELL_MS = 220;
 
 interface PendingBlock {
   element: HTMLElement;
@@ -154,6 +155,34 @@ function isRedundantTranslation(source: string, translated: string): boolean {
   const a = clean(source);
   const b = clean(translated);
   return a.length > 0 && a === b;
+}
+
+/**
+ * 判断单段文本是否本身已是目标语言，避免把原本就是中文的段落/标签送去大模型重翻烧 Token
+ */
+function isBlockAlreadyTargetLanguage(text: string, targetLang: LanguageCode): boolean {
+  const cjkCount = (text.match(/[\u4e00-\u9fff]/g) ?? []).length;
+  const latinWords = text.match(/[A-Za-z]{2,}/g) ?? [];
+
+  if (targetLang === 'zh-CN' || targetLang === 'zh-TW') {
+    if (cjkCount === 0) return false;
+    // 纯中文或仅夹杂少量专有英文词（如 "3周前"、"用 AI 写代码"）直接跳过
+    if (latinWords.length <= 2) return true;
+    const nonSpaceLen = text.replace(/\s+/g, '').length || 1;
+    // 中文占比 >= 45% 且不含连续 4 个以上英文单词组成的英文长句
+    if (cjkCount / nonSpaceLen >= 0.45 && !/[A-Za-z]+(?:\s+[A-Za-z]+){3,}/.test(text)) {
+      return true;
+    }
+    return false;
+  }
+
+  if (targetLang === 'en') {
+    // 目标为英文时，若无中日韩等非拉丁字符且包含英文词，跳过
+    if (cjkCount === 0 && !/[\u3040-\u30ff\uac00-\ud7af\u0400-\u04ff]/.test(text) && latinWords.length > 0) {
+      return true;
+    }
+  }
+  return false;
 }
 
 /**
@@ -288,14 +317,30 @@ function buildPageTranslatorCss(fontSizeScale: number): string {
 
 type InsertPlacement = 'inside' | 'after' | 'skip';
 
+function getCachedStyle(
+  el: Element,
+  cache?: WeakMap<Element, CSSStyleDeclaration>,
+): CSSStyleDeclaration {
+  if (!cache) return window.getComputedStyle(el);
+  let style = cache.get(el);
+  if (!style) {
+    style = window.getComputedStyle(el);
+    cache.set(el, style);
+  }
+  return style;
+}
+
 /**
  * 判定译文节点的安全插入策略：
  * - 宿主自身为横向 flex/grid 或被 overflow/line-clamp 裁剪时，不能插在内部（会导致横向挤压成竖排或被裁剪）
  * - 若父容器允许，改为插入在宿主紧后方 ('after')
  * - 若父容器本身也是横向 flex/grid 或表格行（如单行工具条、commit 顶栏），为防止破坏布局直接跳过 ('skip')
  */
-function resolveInsertPlacement(hostEl: HTMLElement): InsertPlacement {
-  const style = window.getComputedStyle(hostEl);
+function resolveInsertPlacement(
+  hostEl: HTMLElement,
+  styleCache?: WeakMap<Element, CSSStyleDeclaration>,
+): InsertPlacement {
+  const style = getCachedStyle(hostEl, styleCache);
   const isHorizontalFlex =
     (style.display === 'flex' || style.display === 'inline-flex') &&
     (style.flexDirection === 'row' || style.flexDirection === 'row-reverse');
@@ -325,7 +370,7 @@ function resolveInsertPlacement(hostEl: HTMLElement): InsertPlacement {
     return isHorizontalFlex || isGrid ? 'skip' : 'inside';
   }
 
-  const parentStyle = window.getComputedStyle(parent);
+  const parentStyle = getCachedStyle(parent, styleCache);
   const parentIsHorizontalFlex =
     (parentStyle.display === 'flex' || parentStyle.display === 'inline-flex') &&
     (parentStyle.flexDirection === 'row' || parentStyle.flexDirection === 'row-reverse');
@@ -583,9 +628,26 @@ export class PageTranslator {
     const settings = this.getSettings();
     this.updateProgressPill();
 
+    // 按「条数上限 + 字符上限」动态打包：短词最多 16 条合 1 包，长段自动拆小，极大压缩请求次数
     const batches: PendingBlock[][] = [];
-    for (let i = 0; i < pending.length; i += BATCH_SIZE) {
-      batches.push(pending.slice(i, i + BATCH_SIZE));
+    let currentBatch: PendingBlock[] = [];
+    let currentChars = 0;
+
+    for (const blk of pending) {
+      const len = blk.text.length;
+      if (
+        currentBatch.length > 0 &&
+        (currentBatch.length >= MAX_BATCH_ITEMS || currentChars + len > MAX_BATCH_CHARS)
+      ) {
+        batches.push(currentBatch);
+        currentBatch = [];
+        currentChars = 0;
+      }
+      currentBatch.push(blk);
+      currentChars += len;
+    }
+    if (currentBatch.length > 0) {
+      batches.push(currentBatch);
     }
 
     // 每批独立发给后台（后台按引擎 maxConcurrency 精确流控），先返回先渲染
@@ -680,13 +742,23 @@ export class PageTranslator {
 
     const insertedAfter = placement === 'after';
     if (insertedAfter) {
-      const hostFontSize = window.getComputedStyle(block.element).fontSize;
+      const hostStyle = window.getComputedStyle(block.element);
+      const hostFontSize = hostStyle.fontSize;
       if (hostFontSize) {
         const parsedSize = Number.parseFloat(hostFontSize);
         if (Number.isFinite(parsedSize) && parsedSize > 0) {
           const scale = Math.min(1.3, Math.max(0.75, settings.pageTranslate.fontSizeScale || 0.95));
           transNode.style.fontSize = `${(parsedSize * scale).toFixed(1)}px`;
         }
+      }
+      // 同步宿主的水平对齐方式（解决居中卡片/居中标题下方译文歪向左侧的问题）
+      const isFlexCentered =
+        (hostStyle.display === 'flex' || hostStyle.display === 'inline-flex') &&
+        hostStyle.justifyContent === 'center';
+      if (isFlexCentered || hostStyle.textAlign === 'center') {
+        transNode.style.textAlign = 'center';
+      } else if (hostStyle.textAlign === 'right' || hostStyle.textAlign === 'end') {
+        transNode.style.textAlign = hostStyle.textAlign;
       }
       block.element.insertAdjacentElement('afterend', transNode);
     } else {
@@ -837,7 +909,7 @@ export class PageTranslator {
       childList: true,
       subtree: true,
       attributes: true,
-      attributeFilter: ['hidden', 'class', 'style', 'open', 'aria-hidden'],
+      attributeFilter: ['hidden', 'open', 'aria-hidden', 'aria-expanded'],
     });
 
     this.onToggleHandler = (event: Event) => {
@@ -1044,8 +1116,10 @@ export class PageTranslator {
       ancestor = ancestor.parentElement;
     }
 
+    const styleCache = new WeakMap<Element, CSSStyleDeclaration>();
+
     const isVisibleElement = (el: HTMLElement): boolean => {
-      const style = window.getComputedStyle(el);
+      const style = getCachedStyle(el, styleCache);
       if (
         style.display === 'none' ||
         style.visibility === 'hidden' ||
@@ -1137,31 +1211,29 @@ export class PageTranslator {
       return fullText.replace(/\s+/g, ' ').trim();
     };
 
-    const candidateSet = new Set<HTMLElement>();
+    // O(n) 叶子块筛选：每选中一个块，沿 parentElement 标记其祖先，避免 O(n²) 的 contains 遍历
+    const selectedAncestors = new Set<Element>();
     const results: PendingBlock[] = [];
 
     for (let i = candidates.length - 1; i >= 0; i -= 1) {
       const el = candidates[i];
-      if (!el || !isVisibleElement(el)) continue;
+      if (!el || selectedAncestors.has(el) || !isVisibleElement(el)) continue;
 
       // 提前过滤掉插入译文必然导致横向挤压变形的单行 Flex/Grid 工具条容器
-      if (resolveInsertPlacement(el) === 'skip') continue;
-
-      let hasSelectedDescendant = false;
-      for (const selected of candidateSet) {
-        if (el.contains(selected)) {
-          hasSelectedDescendant = true;
-          break;
-        }
-      }
-      if (hasSelectedDescendant) continue;
+      if (resolveInsertPlacement(el, styleCache) === 'skip') continue;
 
       const text = extractTranslatableText(el);
       if (isSkippableText(text)) continue;
       if (text.length > MAX_BLOCK_TEXT_LENGTH) continue;
+      if (isBlockAlreadyTargetLanguage(text, settings.general.targetLang)) continue;
 
-      candidateSet.add(el);
       results.push({ element: el, text });
+      let p = el.parentElement;
+      while (p && !selectedAncestors.has(p)) {
+        selectedAncestors.add(p);
+        if (p === root) break;
+        p = p.parentElement;
+      }
     }
 
     results.reverse();

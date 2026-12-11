@@ -42,6 +42,7 @@ import type {
   SyncStorageSchema,
   UiLanguage,
   UiTheme,
+  UsageStats,
 } from '../../utils/types';
 import { normalizeDomain } from '../content/domain';
 
@@ -85,6 +86,7 @@ const descBaseUrl = req<HTMLSpanElement>('desc-base-url');
 const fieldBaseUrl = req<HTMLLabelElement>('field-base-url');
 const fieldModel = req<HTMLLabelElement>('field-model');
 const fieldSystemPrompt = req<HTMLLabelElement>('field-system-prompt');
+const openaiPresetBar = req<HTMLDivElement>('openai-preset-bar');
 const engAppId = req<HTMLInputElement>('eng-app-id');
 const engApiKey = req<HTMLInputElement>('eng-api-key');
 const btnToggleKey = req<HTMLButtonElement>('btn-toggle-key');
@@ -127,6 +129,15 @@ const btnAddGlossary = req<HTMLButtonElement>('btn-add-glossary');
 const glossaryListEl = req<HTMLDivElement>('glossary-list');
 
 // 缓存与导入导出
+const statTodayTotal = req<HTMLDivElement>('stat-today-total');
+const statTodayIo = req<HTMLDivElement>('stat-today-io');
+const statTodayPromptCache = req<HTMLDivElement>('stat-today-prompt-cache');
+const statTodayReqs = req<HTMLDivElement>('stat-today-reqs');
+const statTotalTokens = req<HTMLDivElement>('stat-total-tokens');
+const statTotalIo = req<HTMLDivElement>('stat-total-io');
+const statLocalHits = req<HTMLDivElement>('stat-local-hits');
+const statTotalReqs = req<HTMLDivElement>('stat-total-reqs');
+const btnResetUsage = req<HTMLButtonElement>('btn-reset-usage');
 const cacheEnabled = req<HTMLInputElement>('cache-enabled');
 const cacheTtl = req<HTMLInputElement>('cache-ttl');
 const cacheMaxEntries = req<HTMLInputElement>('cache-max-entries');
@@ -361,6 +372,7 @@ function renderEngineEditor(): void {
   fieldBaseUrl.style.display = isMockOrBuiltin ? 'none' : 'flex';
   fieldModel.style.display = editingEngineId === 'openai-compatible' ? 'flex' : 'none';
   fieldSystemPrompt.style.display = editingEngineId === 'openai-compatible' ? 'flex' : 'none';
+  openaiPresetBar.style.display = editingEngineId === 'openai-compatible' ? 'flex' : 'none';
 
   if (isBaidu) {
     labelApiKey.textContent = '密钥 / Secret Key（仅本地保存）';
@@ -484,6 +496,27 @@ async function saveGlossary(): Promise<void> {
   flashSaved();
 }
 
+function formatNumber(n: number): string {
+  return n.toLocaleString('zh-CN');
+}
+
+async function refreshUsageStats(): Promise<void> {
+  const msg: RuntimeMessage = { type: 'GET_USAGE_STATS' };
+  const res = (await chrome.runtime.sendMessage(
+    msg,
+  )) as RuntimeResponse<UsageStats> | undefined;
+  if (!res?.ok) return;
+  const { today, total } = res.data;
+  statTodayTotal.textContent = formatNumber(today.totalTokens);
+  statTodayIo.textContent = `输入 ${formatNumber(today.promptTokens)} / 输出 ${formatNumber(today.completionTokens)}`;
+  statTodayPromptCache.textContent = formatNumber(today.cachedPromptTokens);
+  statTodayReqs.textContent = `今日 API 请求 ${formatNumber(today.requests)} 次`;
+  statTotalTokens.textContent = formatNumber(total.totalTokens);
+  statTotalIo.textContent = `输入 ${formatNumber(total.promptTokens)} / 输出 ${formatNumber(total.completionTokens)}`;
+  statLocalHits.textContent = `${formatNumber(total.localCacheHits)} 次`;
+  statTotalReqs.textContent = `累计 API 请求 ${formatNumber(total.requests)} 次`;
+}
+
 async function refreshCacheStats(): Promise<void> {
   const msg: RuntimeMessage = { type: 'GET_CACHE_STATS' };
   const res = (await chrome.runtime.sendMessage(
@@ -515,6 +548,7 @@ function switchSection(target: string): void {
   sectionTitleEl.textContent = SECTION_TITLES[validTarget] ?? '设置';
   if (validTarget === 'data') {
     void refreshCacheStats();
+    void refreshUsageStats();
   }
 }
 
@@ -581,6 +615,21 @@ function bindFormEvents(): void {
   [engAppId, engApiKey, engBaseUrl, engModel, engConcurrency, engSystemPrompt].forEach((el) =>
     el.addEventListener('input', saveCurrentEngine),
   );
+
+  openaiPresetBar.querySelectorAll<HTMLButtonElement>('.preset-chip').forEach((chip) => {
+    chip.addEventListener('click', async () => {
+      const baseUrl = chip.dataset.baseUrl ?? '';
+      const model = chip.dataset.model ?? '';
+      if (!baseUrl || !model) return;
+      engBaseUrl.value = baseUrl;
+      engModel.value = model;
+      engineConfigs = await setEngineConfigs({
+        'openai-compatible': { baseUrl, model },
+      });
+      flashSaved(`已应用预设：${chip.textContent?.trim() ?? model}`);
+      void refreshOriginPermissionButton();
+    });
+  });
 
   btnToggleKey.addEventListener('click', () => {
     const isHidden = engApiKey.type === 'password';
@@ -756,6 +805,13 @@ function bindFormEvents(): void {
   cacheTtl.addEventListener('input', saveCacheCfg);
   cacheMaxEntries.addEventListener('input', saveCacheCfg);
 
+  btnResetUsage.addEventListener('click', async () => {
+    const msg: RuntimeMessage = { type: 'RESET_USAGE_STATS' };
+    await chrome.runtime.sendMessage(msg);
+    await refreshUsageStats();
+    flashSaved('用量统计已重置');
+  });
+
   btnClearCache.addEventListener('click', async () => {
     const msg: RuntimeMessage = { type: 'CLEAR_CACHE' };
     await chrome.runtime.sendMessage(msg);
@@ -817,9 +873,72 @@ function bindFormEvents(): void {
       };
 
       if (parsed.sync && typeof parsed.sync === 'object') {
+        const validThemes = new Set<UiTheme>(['default', 'cyber', 'healing', 'strawberry', 'cream']);
+        const validEngines = new Set<EngineId>([
+          'mock',
+          'openai-compatible',
+          'baidu',
+          'chrome-builtin',
+          'deepl',
+        ]);
+        const validTriggers = new Set<SelectionTriggerMode>(['icon', 'direct', 'modifier']);
+        const validModifiers = new Set<ModifierKey>(['Alt', 'Control', 'Shift', 'Meta']);
+        const validDisplayModes = new Set<PageDisplayMode>(['bilingual', 'replace']);
+        const validStrategies = new Set<PageLoadingStrategy>(['full', 'preload', 'viewport']);
+        const validPresets = new Set<PageStylePreset>(['subtle', 'highlight', 'underline', 'quote']);
+
+        const incomingGeneral = parsed.sync.general;
+        const incomingSelection = parsed.sync.selection;
+        const incomingPage = parsed.sync.pageTranslate;
+
         syncSettings = await setSyncSettings({
           ...DEFAULT_SYNC_STORAGE,
           ...parsed.sync,
+          general: {
+            ...DEFAULT_SYNC_STORAGE.general,
+            ...incomingGeneral,
+            theme:
+              incomingGeneral?.theme && validThemes.has(incomingGeneral.theme)
+                ? incomingGeneral.theme
+                : DEFAULT_SYNC_STORAGE.general.theme,
+            activeEngineId:
+              incomingGeneral?.activeEngineId && validEngines.has(incomingGeneral.activeEngineId)
+                ? incomingGeneral.activeEngineId
+                : DEFAULT_SYNC_STORAGE.general.activeEngineId,
+            fallbackEngineId:
+              incomingGeneral?.fallbackEngineId &&
+              validEngines.has(incomingGeneral.fallbackEngineId)
+                ? incomingGeneral.fallbackEngineId
+                : DEFAULT_SYNC_STORAGE.general.fallbackEngineId,
+          },
+          selection: {
+            ...DEFAULT_SYNC_STORAGE.selection,
+            ...incomingSelection,
+            triggerMode:
+              incomingSelection?.triggerMode && validTriggers.has(incomingSelection.triggerMode)
+                ? incomingSelection.triggerMode
+                : DEFAULT_SYNC_STORAGE.selection.triggerMode,
+            modifierKey:
+              incomingSelection?.modifierKey && validModifiers.has(incomingSelection.modifierKey)
+                ? incomingSelection.modifierKey
+                : DEFAULT_SYNC_STORAGE.selection.modifierKey,
+          },
+          pageTranslate: {
+            ...DEFAULT_SYNC_STORAGE.pageTranslate,
+            ...incomingPage,
+            displayMode:
+              incomingPage?.displayMode && validDisplayModes.has(incomingPage.displayMode)
+                ? incomingPage.displayMode
+                : DEFAULT_SYNC_STORAGE.pageTranslate.displayMode,
+            loadingStrategy:
+              incomingPage?.loadingStrategy && validStrategies.has(incomingPage.loadingStrategy)
+                ? incomingPage.loadingStrategy
+                : DEFAULT_SYNC_STORAGE.pageTranslate.loadingStrategy,
+            stylePreset:
+              incomingPage?.stylePreset && validPresets.has(incomingPage.stylePreset)
+                ? incomingPage.stylePreset
+                : DEFAULT_SYNC_STORAGE.pageTranslate.stylePreset,
+          },
         });
       }
       if (parsed.local?.engineConfigs) {
@@ -853,13 +972,15 @@ function bindFormEvents(): void {
     }
   });
 
-  // 监听来自 Popup 的外部配置变更，保持双端同步
+  // 监听来自 Popup 或后台的配置/用量变更，保持双端同步
   chrome.storage.onChanged.addListener((_changes, areaName) => {
     if (areaName === 'sync') {
       void getSyncSettings().then((next) => {
         syncSettings = next;
         renderAllForms();
       });
+    } else if (areaName === 'local') {
+      void refreshUsageStats();
     }
   });
 }
@@ -876,6 +997,7 @@ async function init(): Promise<void> {
   bindFormEvents();
   renderAllForms();
   void refreshCacheStats();
+  void refreshUsageStats();
 }
 
 void init();

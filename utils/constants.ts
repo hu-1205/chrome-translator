@@ -54,8 +54,8 @@ export const ENGINE_OPTIONS: EngineOption[] = [
   },
   {
     id: 'chrome-builtin',
-    label: 'Chrome 内置翻译（实验性预留）',
-    description: '预留 Chrome Built-in Translator API 适配位，依赖浏览器实验性能力支持。',
+    label: 'Chrome 内置翻译（暂不可用）',
+    description: 'Chrome Built-in Translator API 仅可在页面上下文中调用，当前后台代理模式下暂不可用，预留后续扩展。',
     requiresApiKey: false,
   },
   {

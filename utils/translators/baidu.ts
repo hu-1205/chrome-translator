@@ -6,6 +6,7 @@
 import type {
   EngineConfig,
   LanguageCode,
+  TranslateBatchRequestParams,
   TranslateRequestParams,
   TranslatorAdapter,
 } from '../types';
@@ -319,6 +320,100 @@ export const baiduTranslatorAdapter: TranslatorAdapter = {
       translatedText,
       detectedSourceLang: data.from ? (BAIDU_TO_STANDARD_LANG[data.from] ?? data.from) : undefined,
     };
+  },
+
+  /**
+   * 百度翻译原生多段合并：利用 \n 一次请求翻译多段文本，极大减少 QPS 触发并加速免费整页翻译
+   */
+  async translateBatch(params: TranslateBatchRequestParams) {
+    const { items, sourceLang, targetLang, engineConfig, signal } = params;
+    if (items.length === 0) return { translations: {} };
+
+    const appId = (engineConfig.appId ?? '').trim();
+    const secretKey = engineConfig.apiKey.trim();
+    if (!appId || !secretKey) {
+      throw new TranslatorError({
+        code: 'AUTH_ERROR',
+        message: '未配置百度翻译的 APP ID 或密钥',
+        retryable: false,
+        engineId: 'baidu',
+      });
+    }
+
+    const endpoint = engineConfig.baseUrl.trim() || BAIDU_DEFAULT_ENDPOINT;
+    const from = BAIDU_LANG_MAP[sourceLang] ?? sourceLang;
+    const to = BAIDU_LANG_MAP[targetLang] ?? targetLang;
+
+    // 将单段内部的换行折为空格，保证与 trans_result 行数严格一一对应
+    const normalizedLines = items.map((it) => it.text.replace(/\r?\n+/g, ' ').trim());
+    const joined = normalizedLines.join('\n');
+
+    // 百度单次请求建议 <= 5000 字节；超长时交由上层回退单条
+    if (new TextEncoder().encode(joined).length > 5000) {
+      throw new TranslatorError({
+        code: 'INVALID_RESPONSE',
+        message: '批量文本超出百度单次字节上限，自动回退逐条翻译',
+        retryable: false,
+        engineId: 'baidu',
+      });
+    }
+
+    const salt = `${Date.now()}${Math.floor(Math.random() * 10000)}`;
+    const sign = md5Utf8(`${appId}${joined}${salt}${secretKey}`);
+    const body = new URLSearchParams({
+      q: joined,
+      from,
+      to,
+      appid: appId,
+      salt,
+      sign,
+    });
+
+    const response = await fetchWithTimeout(
+      endpoint,
+      {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/x-www-form-urlencoded;charset=UTF-8',
+        },
+        body: body.toString(),
+        signal,
+      },
+      20_000,
+    );
+
+    if (!response.ok) {
+      throw new TranslatorError({
+        code: response.status >= 500 ? 'NETWORK_ERROR' : 'INVALID_RESPONSE',
+        status: response.status,
+        message: `百度翻译接口 HTTP 异常（${response.status}）`,
+        retryable: response.status >= 500,
+        engineId: 'baidu',
+      });
+    }
+
+    const data = (await response.json()) as BaiduTranslateResponse;
+    if (data.error_code && data.error_code !== '52000') {
+      throw mapBaiduError(data.error_code, data.error_msg);
+    }
+
+    if (!Array.isArray(data.trans_result) || data.trans_result.length !== items.length) {
+      throw new TranslatorError({
+        code: 'INVALID_RESPONSE',
+        message: '百度批量返回行数不匹配，自动回退逐条翻译',
+        retryable: false,
+        engineId: 'baidu',
+      });
+    }
+
+    const result: Record<string, string> = {};
+    items.forEach((item, idx) => {
+      const dst = data.trans_result?.[idx]?.dst?.trim();
+      if (dst) {
+        result[item.id] = dst;
+      }
+    });
+    return { translations: result };
   },
 
   async testConnection(config: EngineConfig) {

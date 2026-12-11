@@ -534,6 +534,102 @@ body {
   color: var(--text-sub);
 }
 
+.usage-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 5px 10px;
+  border-radius: 9px;
+  font-size: 11px;
+  color: var(--text-sub);
+  background: var(--surface);
+  border: 1px solid var(--border);
+  cursor: pointer;
+  transition: border-color 0.15s ease, color 0.15s ease;
+}
+
+.usage-bar:hover {
+  border-color: var(--brand-end);
+  color: var(--text-main);
+}
+
+.usage-bar-link {
+  font-weight: 600;
+  opacity: 0.85;
+}
+
+/* 功能说明小问号与悬停气泡 */
+.label-with-tip {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+
+.help-tip {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 15px;
+  height: 15px;
+  border-radius: 999px;
+  border: 1px solid var(--border);
+  background: var(--bg);
+  color: var(--text-sub);
+  font-size: 10px;
+  font-weight: 700;
+  line-height: 1;
+  cursor: help;
+  flex-shrink: 0;
+  user-select: none;
+  transition: border-color 0.15s ease, color 0.15s ease;
+}
+
+.help-tip:hover,
+.help-tip:focus-visible {
+  border-color: var(--brand-end);
+  color: var(--brand-end);
+  outline: none;
+}
+
+.help-tip::after {
+  content: attr(data-tip);
+  position: absolute;
+  left: 0;
+  bottom: calc(100% + 7px);
+  width: 220px;
+  padding: 7px 9px;
+  border-radius: 9px;
+  background: rgba(15, 23, 42, 0.94);
+  color: #f8fafc;
+  font-size: 11px;
+  font-weight: 400;
+  line-height: 1.5;
+  white-space: normal;
+  text-align: left;
+  box-shadow: 0 8px 22px rgba(15, 23, 42, 0.28);
+  opacity: 0;
+  visibility: hidden;
+  transform: translateY(4px);
+  transition: opacity 0.15s ease, transform 0.15s ease, visibility 0.15s ease;
+  pointer-events: none;
+  z-index: 999;
+}
+
+.help-tip--right::after {
+  left: auto;
+  right: 0;
+  bottom: auto;
+  top: calc(100% + 7px);
+}
+
+.help-tip:hover::after,
+.help-tip:focus-visible::after {
+  opacity: 1;
+  visibility: visible;
+  transform: translateY(0);
+}
+
 /* ==================== 皮肤主题 1：赛博科技 (cyber) ==================== */
 body[data-theme='cyber'] {
   --brand-start: #06b6d4;
@@ -570,7 +666,10 @@ body[data-theme='cyber'] .primary-btn {
 }
 
 body[data-theme='cyber'] .primary-btn.is-restore {
-  background: linear-gradient(135deg, #0e7490, #1e40af);
+  background: rgba(15, 34, 62, 0.92);
+  color: #67e8f9;
+  border: 1px solid rgba(34, 211, 238, 0.75);
+  box-shadow: 0 0 12px rgba(34, 211, 238, 0.22);
 }
 
 body[data-theme='cyber'] .icon-btn,
@@ -677,7 +776,10 @@ body[data-theme='healing'] .primary-btn {
 }
 
 body[data-theme='healing'] .primary-btn.is-restore {
-  background: linear-gradient(135deg, #8aa0be, #758aa8);
+  background: #edf5ef;
+  color: #3f6650;
+  border: 1.5px solid #b8d4c2;
+  box-shadow: none;
 }
 
 body[data-theme='healing'] .segmented {
@@ -749,7 +851,10 @@ body[data-theme='strawberry'] .primary-btn {
 }
 
 body[data-theme='strawberry'] .primary-btn.is-restore {
-  background: linear-gradient(180deg, #ff85ae 0%, #f25287 100%);
+  background: #fff3f7;
+  color: #c23366;
+  border: 1.5px solid #ff9ec0;
+  box-shadow: none;
 }
 
 body[data-theme='strawberry'] .icon-btn,
@@ -847,7 +952,10 @@ body[data-theme='cream'] .primary-btn {
 }
 
 body[data-theme='cream'] .primary-btn.is-restore {
-  background: linear-gradient(180deg, #66b2ff 0%, #3787df 100%);
+  background: #fff9e6;
+  color: #6b4e1e;
+  border: 1.5px solid #e5b84b;
+  box-shadow: 0 2px 0 #e0bc63;
 }
 
 body[data-theme='cream'] .icon-btn,

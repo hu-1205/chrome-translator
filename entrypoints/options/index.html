@@ -79,7 +79,7 @@
               </div>
               <select id="opt-ui-lang" class="input-control w-220">
                 <option value="zh-CN">简体中文</option>
-                <option value="en">English</option>
+                <option value="en" disabled>English（即将支持）</option>
               </select>
             </div>
 
@@ -156,6 +156,42 @@
               安全边界：API Key 仅保存在本机 <code>chrome.storage.local</code>，绝不上传至同步存储或暴露给网页脚本；所有请求均由后台 Service Worker 统一代理。
             </div>
 
+            <div class="preset-bar" id="openai-preset-bar">
+              <span class="preset-title">一键省钱预设：</span>
+              <button
+                type="button"
+                class="preset-chip"
+                data-base-url="https://api.siliconflow.cn/v1"
+                data-model="Qwen/Qwen2.5-7B-Instruct"
+              >
+                硅基流动（免费 7B）
+              </button>
+              <button
+                type="button"
+                class="preset-chip"
+                data-base-url="https://api.deepseek.com/v1"
+                data-model="deepseek-chat"
+              >
+                DeepSeek-V3（缓存 1 折）
+              </button>
+              <button
+                type="button"
+                class="preset-chip"
+                data-base-url="https://api.openai.com/v1"
+                data-model="gpt-4o-mini"
+              >
+                OpenAI Mini
+              </button>
+              <button
+                type="button"
+                class="preset-chip"
+                data-base-url="http://localhost:11434/v1"
+                data-model="qwen2.5:7b"
+              >
+                本地 Ollama（0 元）
+              </button>
+            </div>
+
             <div class="form-stack">
               <label class="stack-field" id="field-app-id">
                 <span class="form-label">APP ID（仅本地保存）</span>
@@ -166,6 +202,9 @@
                   autocomplete="off"
                   placeholder="请输入百度翻译开放平台的 APP ID"
                 />
+                <span class="form-desc">
+                  在百度翻译开放平台（fanyi-api.baidu.com）开发者控制台获取，与密钥配合用于 MD5 签名校验
+                </span>
               </label>
 
               <label class="stack-field" id="field-api-key">
@@ -180,6 +219,7 @@
                   />
                   <button type="button" id="btn-toggle-key" class="btn-secondary">显示</button>
                 </div>
+                <span class="form-desc">仅保存在当前浏览器本地存储，配置导出时自动脱敏剔除</span>
               </label>
 
               <label class="stack-field" id="field-base-url">
@@ -203,6 +243,7 @@
                   class="input-control"
                   placeholder="gpt-4o-mini / deepseek-chat"
                 />
+                <span class="form-desc">推荐使用轻量高性价比模型（如 deepseek-chat、gpt-4o-mini、Qwen/Qwen2.5-7B-Instruct）</span>
               </label>
 
               <label class="stack-field">
@@ -214,11 +255,13 @@
                   min="1"
                   max="12"
                 />
+                <span class="form-desc">整页翻译时同时发出的最大请求批次，百度免费版建议保持 1，大模型建议 2~4</span>
               </label>
 
               <label class="stack-field" id="field-system-prompt">
                 <span class="form-label">自定义系统提示词 (System Prompt)</span>
                 <textarea id="eng-system-prompt" class="textarea-control" rows="3"></textarea>
+                <span class="form-desc">保持提示词固定可最大化触发 DeepSeek / OpenAI 的服务端 Prompt 缓存折扣</span>
               </label>
             </div>
 
@@ -354,6 +397,7 @@
 
             <label class="stack-field">
               <span class="form-label">跳过翻译的 HTML 标签（逗号分隔）</span>
+              <span class="form-desc">整页翻译时自动忽略这些标签及其内部文本，保护代码块、图标与表单控件不被破坏</span>
               <input
                 type="text"
                 id="page-skip-tags"
@@ -364,6 +408,7 @@
 
             <label class="stack-field">
               <span class="form-label">自定义排除 CSS 选择器（每行一条）</span>
+              <span class="form-desc">针对特定网站屏蔽不需要翻译的区域（例如侧边广告、评论区或专有组件）</span>
               <textarea
                 id="page-exclude-selectors"
                 class="textarea-control"
@@ -404,6 +449,10 @@
         <!-- 6. 术语表 -->
         <section class="panel" data-panel="glossary">
           <div class="form-card">
+            <div>
+              <div class="form-label">自定义专有术语对照</div>
+              <div class="form-desc">原文命中以下术语时，会自动注入大模型提示词以保证专业词汇译法统一（支持区分大小写）</div>
+            </div>
             <div class="glossary-add-row">
               <input
                 type="text"
@@ -429,6 +478,38 @@
 
         <!-- 7. 缓存与导入导出 -->
         <section class="panel" data-panel="data">
+          <div class="form-card">
+            <div class="usage-header">
+              <div>
+                <div class="form-label">大模型 Token 用量统计</div>
+                <div class="form-desc" id="usage-date-desc">统计来自接口返回的真实 usage（含服务端 Prompt 缓存命中与本地缓存拦截）</div>
+              </div>
+              <button type="button" id="btn-reset-usage" class="btn-secondary">重置统计</button>
+            </div>
+            <div class="usage-grid">
+              <div class="usage-tile">
+                <div class="usage-tile-label">今日总 Token</div>
+                <div class="usage-tile-value" id="stat-today-total">0</div>
+                <div class="usage-tile-sub" id="stat-today-io">输入 0 / 输出 0</div>
+              </div>
+              <div class="usage-tile">
+                <div class="usage-tile-label">今日服务端缓存命中</div>
+                <div class="usage-tile-value" id="stat-today-prompt-cache">0</div>
+                <div class="usage-tile-sub" id="stat-today-reqs">今日请求 0 次</div>
+              </div>
+              <div class="usage-tile">
+                <div class="usage-tile-label">历史累计总 Token</div>
+                <div class="usage-tile-value" id="stat-total-tokens">0</div>
+                <div class="usage-tile-sub" id="stat-total-io">输入 0 / 输出 0</div>
+              </div>
+              <div class="usage-tile">
+                <div class="usage-tile-label">本地缓存省下请求</div>
+                <div class="usage-tile-value" id="stat-local-hits">0 次</div>
+                <div class="usage-tile-sub" id="stat-total-reqs">累计请求 0 次</div>
+              </div>
+            </div>
+          </div>
+
           <div class="form-card">
             <div class="form-row">
               <div>

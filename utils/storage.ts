@@ -20,6 +20,8 @@ import type {
   TabTranslationState,
   TranslationCacheEntry,
   TranslationCacheMap,
+  UsageBucket,
+  UsageStats,
 } from './types';
 
 export const CURRENT_SCHEMA_VERSION = 2;
@@ -120,15 +122,42 @@ export const DEFAULT_ENGINE_CONFIGS: EngineConfigMap = {
 
 export const DEFAULT_CACHE_SETTINGS: CacheSettings = {
   enabled: true,
-  ttlDays: 7,
-  maxEntries: 1000,
+  ttlDays: 30,
+  maxEntries: 5000,
 };
+
+export function getLocalDateString(date = new Date()): string {
+  const y = date.getFullYear();
+  const m = String(date.getMonth() + 1).padStart(2, '0');
+  const d = String(date.getDate()).padStart(2, '0');
+  return `${y}-${m}-${d}`;
+}
+
+export function createEmptyUsageBucket(): UsageBucket {
+  return {
+    requests: 0,
+    promptTokens: 0,
+    completionTokens: 0,
+    totalTokens: 0,
+    cachedPromptTokens: 0,
+    localCacheHits: 0,
+  };
+}
+
+export function createDefaultUsageStats(): UsageStats {
+  return {
+    todayDate: getLocalDateString(),
+    today: createEmptyUsageBucket(),
+    total: createEmptyUsageBucket(),
+  };
+}
 
 export const DEFAULT_LOCAL_STORAGE: LocalStorageSchema = {
   engineConfigs: DEFAULT_ENGINE_CONFIGS,
   cacheSettings: DEFAULT_CACHE_SETTINGS,
   glossary: [],
   translationCache: {},
+  usageStats: createDefaultUsageStats(),
 };
 
 export const DEFAULT_SESSION_STORAGE: SessionStorageSchema = {
@@ -282,9 +311,24 @@ export function buildCacheKey(
   engineId: EngineId,
   targetLang: LanguageCode,
   text: string,
+  contextFingerprint = '',
 ): string {
-  return `${engineId}:${targetLang}:${hashText(text)}`;
+  const payload = contextFingerprint ? `${contextFingerprint}\u0000${text}` : text;
+  return `${engineId}:${targetLang}:${hashText(payload)}`;
 }
+
+/** 串行化本地缓存写队列，避免并发批次互相覆盖导致缓存丢失 */
+let cacheWriteChain: Promise<unknown> = Promise.resolve();
+function runCacheSerialized<T>(task: () => Promise<T>): Promise<T> {
+  const next = cacheWriteChain.then(task, task);
+  cacheWriteChain = next.then(
+    () => undefined,
+    () => undefined,
+  );
+  return next;
+}
+
+const LRU_TOUCH_INTERVAL_MS = 5 * 60 * 1000;
 
 async function getRawTranslationCache(): Promise<TranslationCacheMap> {
   const raw = await chrome.storage.local.get('translationCache');
@@ -298,27 +342,38 @@ export async function getCachedTranslation(
   engineId: EngineId,
   targetLang: LanguageCode,
   text: string,
+  contextFingerprint = '',
 ): Promise<string | null> {
   const settings = await getCacheSettings();
   if (!settings.enabled) return null;
 
   const cache = await getRawTranslationCache();
-  const key = buildCacheKey(engineId, targetLang, text);
+  const key = buildCacheKey(engineId, targetLang, text, contextFingerprint);
   const entry = cache[key];
   if (!entry) return null;
 
   const now = Date.now();
   const ttlMs = Math.max(1, settings.ttlDays) * 24 * 60 * 60 * 1000;
   if (now - entry.createdAt > ttlMs) {
-    delete cache[key];
-    await chrome.storage.local.set({ translationCache: cache });
+    void runCacheSerialized(async () => {
+      const latest = await getRawTranslationCache();
+      delete latest[key];
+      await chrome.storage.local.set({ translationCache: latest });
+    });
     return null;
   }
 
-  // 命中时更新 lastAccessedAt 以支持 LRU 淘汰
-  entry.lastAccessedAt = now;
-  cache[key] = entry;
-  await chrome.storage.local.set({ translationCache: cache });
+  // 仅当距上次访问超过 5 分钟才异步刷新 LRU 时间戳，大幅降低整表写 I/O
+  if (now - entry.lastAccessedAt > LRU_TOUCH_INTERVAL_MS) {
+    void runCacheSerialized(async () => {
+      const latest = await getRawTranslationCache();
+      const target = latest[key];
+      if (target) {
+        target.lastAccessedAt = now;
+        await chrome.storage.local.set({ translationCache: latest });
+      }
+    });
+  }
   return entry.text;
 }
 
@@ -327,53 +382,80 @@ export async function setCachedTranslation(
   targetLang: LanguageCode,
   text: string,
   translatedText: string,
+  contextFingerprint = '',
 ): Promise<void> {
+  await setCachedTranslationsBatch([
+    { engineId, targetLang, text, translatedText, contextFingerprint },
+  ]);
+}
+
+/**
+ * 批量串行写入翻译缓存：合并单次存储写入，避免并发互相覆盖
+ */
+export async function setCachedTranslationsBatch(
+  entries: Array<{
+    engineId: EngineId;
+    targetLang: LanguageCode;
+    text: string;
+    translatedText: string;
+    contextFingerprint?: string;
+  }>,
+): Promise<void> {
+  if (entries.length === 0) return;
   const settings = await getCacheSettings();
   if (!settings.enabled) return;
 
-  const cache = await getRawTranslationCache();
-  const now = Date.now();
-  const ttlMs = Math.max(1, settings.ttlDays) * 24 * 60 * 60 * 1000;
-  const maxEntries = Math.max(10, settings.maxEntries);
+  await runCacheSerialized(async () => {
+    const cache = await getRawTranslationCache();
+    const now = Date.now();
+    const ttlMs = Math.max(1, settings.ttlDays) * 24 * 60 * 60 * 1000;
+    const maxEntries = Math.max(10, settings.maxEntries);
 
-  // 1. 清理已过期的条目
-  for (const [k, entry] of Object.entries(cache)) {
-    if (!entry || now - entry.createdAt > ttlMs) {
-      delete cache[k];
-    }
-  }
-
-  // 2. 写入新条目
-  const key = buildCacheKey(engineId, targetLang, text);
-  const newEntry: TranslationCacheEntry = {
-    text: translatedText,
-    createdAt: now,
-    lastAccessedAt: now,
-  };
-  cache[key] = newEntry;
-
-  // 3. 超出上限时按 lastAccessedAt 升序执行 LRU 淘汰
-  const keys = Object.keys(cache);
-  if (keys.length > maxEntries) {
-    const sorted = keys.sort((a, b) => {
-      const aTime = cache[a]?.lastAccessedAt ?? 0;
-      const bTime = cache[b]?.lastAccessedAt ?? 0;
-      return aTime - bTime;
-    });
-    const removeCount = keys.length - maxEntries;
-    for (let i = 0; i < removeCount; i++) {
-      const removeKey = sorted[i];
-      if (removeKey !== undefined) {
-        delete cache[removeKey];
+    for (const [k, entry] of Object.entries(cache)) {
+      if (!entry || now - entry.createdAt > ttlMs) {
+        delete cache[k];
       }
     }
-  }
 
-  await chrome.storage.local.set({ translationCache: cache });
+    for (const item of entries) {
+      const key = buildCacheKey(
+        item.engineId,
+        item.targetLang,
+        item.text,
+        item.contextFingerprint ?? '',
+      );
+      const newEntry: TranslationCacheEntry = {
+        text: item.translatedText,
+        createdAt: now,
+        lastAccessedAt: now,
+      };
+      cache[key] = newEntry;
+    }
+
+    const keys = Object.keys(cache);
+    if (keys.length > maxEntries) {
+      const sorted = keys.sort((a, b) => {
+        const aTime = cache[a]?.lastAccessedAt ?? 0;
+        const bTime = cache[b]?.lastAccessedAt ?? 0;
+        return aTime - bTime;
+      });
+      const removeCount = keys.length - maxEntries;
+      for (let i = 0; i < removeCount; i++) {
+        const removeKey = sorted[i];
+        if (removeKey !== undefined) {
+          delete cache[removeKey];
+        }
+      }
+    }
+
+    await chrome.storage.local.set({ translationCache: cache });
+  });
 }
 
 export async function clearTranslationCache(): Promise<void> {
-  await chrome.storage.local.set({ translationCache: {} });
+  await runCacheSerialized(async () => {
+    await chrome.storage.local.set({ translationCache: {} });
+  });
 }
 
 export async function getTranslationCacheStats(): Promise<CacheStats> {
@@ -383,7 +465,65 @@ export async function getTranslationCacheStats(): Promise<CacheStats> {
   return { entryCount, approxBytes };
 }
 
+// ==================== Token 与调用用量统计 ====================
+
+let usageWriteChain: Promise<unknown> = Promise.resolve();
+function runUsageSerialized<T>(task: () => Promise<T>): Promise<T> {
+  const next = usageWriteChain.then(task, task);
+  usageWriteChain = next.then(
+    () => undefined,
+    () => undefined,
+  );
+  return next;
+}
+
+export async function getUsageStats(): Promise<UsageStats> {
+  const raw = await chrome.storage.local.get('usageStats');
+  const merged = deepMerge(createDefaultUsageStats(), raw.usageStats);
+  const todayStr = getLocalDateString();
+  if (merged.todayDate !== todayStr) {
+    merged.todayDate = todayStr;
+    merged.today = createEmptyUsageBucket();
+  }
+  return merged;
+}
+
+export async function recordUsageStats(delta: Partial<UsageBucket>): Promise<void> {
+  await runUsageSerialized(async () => {
+    const stats = await getUsageStats();
+    const apply = (bucket: UsageBucket) => {
+      bucket.requests += delta.requests ?? 0;
+      bucket.promptTokens += delta.promptTokens ?? 0;
+      bucket.completionTokens += delta.completionTokens ?? 0;
+      bucket.totalTokens += delta.totalTokens ?? 0;
+      bucket.cachedPromptTokens += delta.cachedPromptTokens ?? 0;
+      bucket.localCacheHits += delta.localCacheHits ?? 0;
+    };
+    apply(stats.today);
+    apply(stats.total);
+    await chrome.storage.local.set({ usageStats: stats });
+  });
+}
+
+export async function resetUsageStats(): Promise<UsageStats> {
+  return runUsageSerialized(async () => {
+    const fresh = createDefaultUsageStats();
+    await chrome.storage.local.set({ usageStats: fresh });
+    return fresh;
+  });
+}
+
 // ==================== Session Storage 读写（无状态后台） ====================
+
+let sessionWriteChain: Promise<unknown> = Promise.resolve();
+function runSessionSerialized<T>(task: () => Promise<T>): Promise<T> {
+  const next = sessionWriteChain.then(task, task);
+  sessionWriteChain = next.then(
+    () => undefined,
+    () => undefined,
+  );
+  return next;
+}
 
 export async function getSessionStorage(): Promise<SessionStorageSchema> {
   const raw = (await chrome.storage.session.get(null)) as Partial<SessionStorageSchema>;
@@ -399,14 +539,16 @@ export async function setTabState(
   tabId: number,
   state: TabTranslationState | null,
 ): Promise<void> {
-  const session = await getSessionStorage();
-  const nextStates = { ...session.tabStates };
-  if (state === null) {
-    delete nextStates[String(tabId)];
-  } else {
-    nextStates[String(tabId)] = state;
-  }
-  await chrome.storage.session.set({ tabStates: nextStates });
+  await runSessionSerialized(async () => {
+    const session = await getSessionStorage();
+    const nextStates = { ...session.tabStates };
+    if (state === null) {
+      delete nextStates[String(tabId)];
+    } else {
+      nextStates[String(tabId)] = state;
+    }
+    await chrome.storage.session.set({ tabStates: nextStates });
+  });
 }
 
 export async function getRateLimitUntil(engineId: EngineId): Promise<number> {
@@ -418,14 +560,16 @@ export async function setRateLimitUntil(
   engineId: EngineId,
   untilTimestampMs: number,
 ): Promise<void> {
-  const session = await getSessionStorage();
-  const nextLimits = { ...session.rateLimitUntil };
-  if (untilTimestampMs <= Date.now()) {
-    delete nextLimits[engineId];
-  } else {
-    nextLimits[engineId] = untilTimestampMs;
-  }
-  await chrome.storage.session.set({ rateLimitUntil: nextLimits });
+  await runSessionSerialized(async () => {
+    const session = await getSessionStorage();
+    const nextLimits = { ...session.rateLimitUntil };
+    if (untilTimestampMs <= Date.now()) {
+      delete nextLimits[engineId];
+    } else {
+      nextLimits[engineId] = untilTimestampMs;
+    }
+    await chrome.storage.session.set({ rateLimitUntil: nextLimits });
+  });
 }
 
 // ==================== 初始化与工具类型 ====================

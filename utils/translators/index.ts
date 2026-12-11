@@ -20,7 +20,3 @@ const ADAPTER_REGISTRY: Record<EngineId, TranslatorAdapter> = {
 export function getTranslatorAdapter(engineId: EngineId): TranslatorAdapter {
   return ADAPTER_REGISTRY[engineId] ?? mockTranslatorAdapter;
 }
-
-export function listTranslatorAdapters(): TranslatorAdapter[] {
-  return Object.values(ADAPTER_REGISTRY);
-}
