@@ -1,0 +1,162 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>小胡翻译</title>
+    <link rel="stylesheet" href="./style.css" />
+  </head>
+  <body>
+    <div class="popup-app">
+      <!-- 顶部品牌栏 -->
+      <header class="popup-header">
+        <div class="brand">
+          <span class="brand-badge">胡</span>
+          <div class="brand-text">
+            <h1 class="brand-title">小胡翻译</h1>
+            <p class="brand-sub" id="status-subtitle">就绪</p>
+          </div>
+        </div>
+        <div class="header-actions">
+          <label class="switch" title="全局开关">
+            <input type="checkbox" id="toggle-enabled" />
+            <span class="slider"></span>
+          </label>
+          <button
+            type="button"
+            class="icon-btn"
+            id="btn-cycle-theme"
+            title="切换皮肤主题"
+            aria-label="切换皮肤主题"
+          >
+            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <circle cx="13.5" cy="6.5" r="1.5" fill="currentColor"></circle>
+              <circle cx="17.5" cy="10.5" r="1.5" fill="currentColor"></circle>
+              <circle cx="8.5" cy="7.5" r="1.5" fill="currentColor"></circle>
+              <circle cx="6.5" cy="12.5" r="1.5" fill="currentColor"></circle>
+              <path d="M12 2C6.5 2 2 6.5 2 12s4.5 10 10 10c.926 0 1.648-.746 1.648-1.688 0-.437-.18-.835-.437-1.125-.29-.289-.438-.652-.438-1.125a1.64 1.64 0 0 1 1.668-1.668h1.996c3.051 0 5.555-2.503 5.555-5.554C21.965 6.012 17.461 2 12 2z"></path>
+            </svg>
+          </button>
+          <button
+            type="button"
+            class="icon-btn"
+            id="btn-open-options"
+            title="打开完整设置页"
+            aria-label="打开完整设置页"
+          >
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <circle cx="12" cy="12" r="3"></circle>
+              <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9c.26.604.852.997 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"></path>
+            </svg>
+          </button>
+        </div>
+      </header>
+
+      <!-- 主操作区：整页翻译 / 还原 + 双语/仅译文 + 3档渐进策略 -->
+      <section class="hero-card">
+        <div class="page-action-row">
+          <button type="button" class="primary-btn" id="btn-page-translate">
+            整页双语翻译
+          </button>
+          <div class="segmented" role="group" aria-label="显示模式">
+            <button type="button" class="seg-btn active" data-mode="bilingual">双语</button>
+            <button type="button" class="seg-btn" data-mode="replace">仅译文</button>
+          </div>
+        </div>
+        <div class="strategy-row">
+          <span class="strategy-label">翻译级别</span>
+          <div class="segmented segmented--sm" role="group" aria-label="整页翻译加载策略">
+            <button type="button" class="seg-btn" data-strategy="full" title="触发后直接翻译整页全部段落">
+              全量
+            </button>
+            <button type="button" class="seg-btn active" data-strategy="preload" title="视口优先 + 上下 250px 提前预加载">
+              智能渐进
+            </button>
+            <button type="button" class="seg-btn" data-strategy="viewport" title="仅翻译当前窗口可见区域，滚到哪翻到哪，最省额度">
+              滚到哪翻哪
+            </button>
+          </div>
+        </div>
+        <p class="hint-text" id="page-hint" hidden></p>
+      </section>
+
+      <!-- 引擎与语言对 -->
+      <section class="card">
+        <div class="field-row">
+          <label class="field-label" for="select-engine">引擎</label>
+          <select id="select-engine" class="select-input"></select>
+          <button type="button" class="pill-btn" id="btn-config-engine" title="配置 API Key 与接口地址">
+            配置 Key
+          </button>
+        </div>
+        <div class="lang-row">
+          <select id="select-source-lang" class="select-input" aria-label="源语言"></select>
+          <button
+            type="button"
+            class="swap-btn"
+            id="btn-swap-lang"
+            title="互换源语言与目标语言"
+            aria-label="互换语言"
+          >
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+              <polyline points="17 1 21 5 17 9"></polyline>
+              <path d="M3 11V9a4 4 0 0 1 4-4h14"></path>
+              <polyline points="7 23 3 19 7 15"></polyline>
+              <path d="M21 13v2a4 4 0 0 1-4 4H3"></path>
+            </svg>
+          </button>
+          <select id="select-target-lang" class="select-input" aria-label="目标语言"></select>
+        </div>
+      </section>
+
+      <!-- 当前站点快捷规则 -->
+      <section class="card" id="site-rules-card">
+        <div class="site-header">
+          <span class="section-label">当前站点</span>
+          <span class="domain-pill" id="current-domain">--</span>
+        </div>
+        <div class="site-toggles">
+          <label class="toggle-row">
+            <span class="toggle-row-text">打开该站点时自动整页翻译</span>
+            <span class="mini-switch">
+              <input type="checkbox" id="check-auto-domain" />
+              <span class="mini-slider"></span>
+            </span>
+          </label>
+          <label class="toggle-row">
+            <span class="toggle-row-text">在此站点禁用小胡翻译</span>
+            <span class="mini-switch">
+              <input type="checkbox" id="check-disable-domain" />
+              <span class="mini-slider mini-slider--danger"></span>
+            </span>
+          </label>
+        </div>
+      </section>
+
+      <!-- 快捷查词 -->
+      <section class="card">
+        <div class="quick-header">
+          <span class="section-label">快捷查词</span>
+          <button type="button" class="pill-btn pill-btn--primary" id="btn-quick-translate">
+            翻译
+          </button>
+        </div>
+        <textarea
+          id="quick-input"
+          class="quick-textarea"
+          rows="2"
+          placeholder="输入文本，按 Ctrl+Enter 立即翻译..."
+        ></textarea>
+        <div id="quick-result-wrap" class="quick-result" hidden>
+          <div id="quick-result-text" class="quick-result-text"></div>
+          <div class="quick-result-footer">
+            <span id="quick-result-meta" class="quick-meta"></span>
+            <button type="button" class="text-btn" id="btn-copy-quick">复制</button>
+          </div>
+        </div>
+      </section>
+    </div>
+
+    <script type="module" src="./main.ts"></script>
+  </body>
+</html>

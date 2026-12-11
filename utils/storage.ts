@@ -1,0 +1,453 @@
+/**
+ * 三层存储（sync / local / session）封装、默认值深合并、版本迁移与 LRU/TTL 翻译缓存
+ *
+ * 安全边界：
+ * - API Key 仅存储在 chrome.storage.local 的 engineConfigs 中，严禁写入 sync。
+ * - Content Script 仅可读取 sync 配置，严禁调用本模块中读取 engineConfigs 的函数。
+ */
+
+import type {
+  CacheSettings,
+  CacheStats,
+  EngineConfig,
+  EngineConfigMap,
+  EngineId,
+  GlossaryEntry,
+  LanguageCode,
+  LocalStorageSchema,
+  SessionStorageSchema,
+  SyncStorageSchema,
+  TabTranslationState,
+  TranslationCacheEntry,
+  TranslationCacheMap,
+} from './types';
+
+export const CURRENT_SCHEMA_VERSION = 2;
+
+export const DEFAULT_SYSTEM_PROMPT =
+  '你是一名专业翻译助手。请将用户提供的原文准确、自然、流畅地翻译为目标语言。仅输出译文内容，不要添加任何解释、引号或额外说明；保留专有名词、代码标识符与原始换行结构。';
+
+export const DEFAULT_SKIP_TAGS = [
+  'code',
+  'pre',
+  'kbd',
+  'var',
+  'samp',
+  'svg',
+  'script',
+  'style',
+  'noscript',
+  'iframe',
+  'textarea',
+  'input',
+  'select',
+  'button',
+  'math',
+];
+
+export const DEFAULT_SYNC_STORAGE: SyncStorageSchema = {
+  schemaVersion: CURRENT_SCHEMA_VERSION,
+  general: {
+    enabled: true,
+    uiLanguage: 'zh-CN',
+    theme: 'default',
+    sourceLang: 'auto',
+    targetLang: 'zh-CN',
+    skipNativePage: true,
+    activeEngineId: 'mock',
+    fallbackEngineId: 'mock',
+  },
+  selection: {
+    enabled: true,
+    triggerMode: 'icon',
+    modifierKey: 'Alt',
+    disableInEditable: true,
+    showTTS: true,
+    autoCopyResult: false,
+  },
+  pageTranslate: {
+    displayMode: 'bilingual',
+    loadingStrategy: 'preload',
+    stylePreset: 'subtle',
+    fontSizeScale: 0.95,
+    skipTags: [...DEFAULT_SKIP_TAGS],
+    customExcludeSelectors: [],
+  },
+  siteRules: {
+    autoTranslateDomains: [],
+    disabledDomains: [],
+  },
+};
+
+export const DEFAULT_ENGINE_CONFIGS: EngineConfigMap = {
+  mock: {
+    apiKey: '',
+    baseUrl: '',
+    model: 'mock-v1',
+    maxConcurrency: 6,
+    systemPrompt: '',
+  },
+  'openai-compatible': {
+    apiKey: '',
+    baseUrl: 'https://api.openai.com/v1',
+    model: 'gpt-4o-mini',
+    maxConcurrency: 3,
+    systemPrompt: DEFAULT_SYSTEM_PROMPT,
+  },
+  baidu: {
+    appId: '',
+    apiKey: '',
+    baseUrl: 'https://fanyi-api.baidu.com/api/trans/vip/translate',
+    model: 'baidu-general',
+    maxConcurrency: 1,
+    systemPrompt: '',
+  },
+  'chrome-builtin': {
+    apiKey: '',
+    baseUrl: '',
+    model: 'chrome-translator',
+    maxConcurrency: 4,
+    systemPrompt: '',
+  },
+  deepl: {
+    apiKey: '',
+    baseUrl: 'https://api-free.deepl.com/v2/translate',
+    model: 'deepl-default',
+    maxConcurrency: 3,
+    systemPrompt: '',
+  },
+};
+
+export const DEFAULT_CACHE_SETTINGS: CacheSettings = {
+  enabled: true,
+  ttlDays: 7,
+  maxEntries: 1000,
+};
+
+export const DEFAULT_LOCAL_STORAGE: LocalStorageSchema = {
+  engineConfigs: DEFAULT_ENGINE_CONFIGS,
+  cacheSettings: DEFAULT_CACHE_SETTINGS,
+  glossary: [],
+  translationCache: {},
+};
+
+export const DEFAULT_SESSION_STORAGE: SessionStorageSchema = {
+  tabStates: {},
+  rateLimitUntil: {},
+};
+
+/**
+ * 递归深合并（以默认值作为结构基准，数组采用覆盖策略以保留用户删除行为）
+ */
+export function deepMerge<T>(defaults: T, override: unknown): T {
+  if (override === null || override === undefined) {
+    return cloneValue(defaults);
+  }
+  if (Array.isArray(defaults)) {
+    return (Array.isArray(override) ? cloneValue(override) : cloneValue(defaults)) as T;
+  }
+  if (isPlainObject(defaults) && isPlainObject(override)) {
+    const result: Record<string, unknown> = {};
+    const defaultObj = defaults as Record<string, unknown>;
+    const overrideObj = override as Record<string, unknown>;
+    const keys = new Set([...Object.keys(defaultObj), ...Object.keys(overrideObj)]);
+    for (const key of keys) {
+      if (key in defaultObj) {
+        result[key] = deepMerge(defaultObj[key], overrideObj[key]);
+      } else {
+        result[key] = cloneValue(overrideObj[key]);
+      }
+    }
+    return result as T;
+  }
+  return cloneValue(override) as T;
+}
+
+function isPlainObject(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+function cloneValue<T>(value: T): T {
+  if (Array.isArray(value)) {
+    return value.map((item) => cloneValue(item)) as T;
+  }
+  if (isPlainObject(value)) {
+    const out: Record<string, unknown> = {};
+    for (const [k, v] of Object.entries(value)) {
+      out[k] = cloneValue(v);
+    }
+    return out as T;
+  }
+  return value;
+}
+
+/**
+ * 迁移旧版本 sync 配置到当前 schemaVersion
+ */
+function migrateSyncSettings(raw: Partial<SyncStorageSchema>): SyncStorageSchema {
+  const prevVersion = typeof raw.schemaVersion === 'number' ? raw.schemaVersion : 0;
+  const merged = deepMerge(DEFAULT_SYNC_STORAGE, raw);
+  if (prevVersion < 2) {
+    // v2 迁移：移除默认跳过列表中的 nav，使侧边抽屉与导航菜单可直接翻译（用户仍可在设置页手动加回）
+    merged.pageTranslate.skipTags = merged.pageTranslate.skipTags.filter(
+      (tag) => tag.trim().toLowerCase() !== 'nav',
+    );
+  }
+  if (merged.schemaVersion < CURRENT_SCHEMA_VERSION) {
+    merged.schemaVersion = CURRENT_SCHEMA_VERSION;
+  }
+  return merged;
+}
+
+// ==================== Sync Storage 读写 ====================
+
+export async function getSyncSettings(): Promise<SyncStorageSchema> {
+  const raw = (await chrome.storage.sync.get(null)) as Partial<SyncStorageSchema>;
+  return migrateSyncSettings(raw);
+}
+
+export async function setSyncSettings(
+  patch: DeepPartial<SyncStorageSchema>,
+): Promise<SyncStorageSchema> {
+  const current = await getSyncSettings();
+  const next = deepMerge(current, patch);
+  next.schemaVersion = CURRENT_SCHEMA_VERSION;
+  await chrome.storage.sync.set(next);
+  return next;
+}
+
+// ==================== Local Storage 读写（含敏感配置） ====================
+
+export async function getEngineConfigs(): Promise<EngineConfigMap> {
+  const raw = await chrome.storage.local.get('engineConfigs');
+  return deepMerge(DEFAULT_ENGINE_CONFIGS, raw.engineConfigs);
+}
+
+export async function getEngineConfig(engineId: EngineId): Promise<EngineConfig> {
+  const configs = await getEngineConfigs();
+  return configs[engineId];
+}
+
+export async function setEngineConfigs(
+  patch: Partial<Record<EngineId, Partial<EngineConfig>>>,
+): Promise<EngineConfigMap> {
+  const current = await getEngineConfigs();
+  const next = deepMerge(current, patch);
+  await chrome.storage.local.set({ engineConfigs: next });
+  return next;
+}
+
+export async function getCacheSettings(): Promise<CacheSettings> {
+  const raw = await chrome.storage.local.get('cacheSettings');
+  return deepMerge(DEFAULT_CACHE_SETTINGS, raw.cacheSettings);
+}
+
+export async function setCacheSettings(
+  patch: Partial<CacheSettings>,
+): Promise<CacheSettings> {
+  const current = await getCacheSettings();
+  const next = deepMerge(current, patch);
+  await chrome.storage.local.set({ cacheSettings: next });
+  return next;
+}
+
+export async function getGlossary(): Promise<GlossaryEntry[]> {
+  const raw = await chrome.storage.local.get('glossary');
+  return Array.isArray(raw.glossary) ? (raw.glossary as GlossaryEntry[]) : [];
+}
+
+export async function setGlossary(entries: GlossaryEntry[]): Promise<void> {
+  await chrome.storage.local.set({ glossary: entries });
+}
+
+// ==================== 翻译缓存（TTL + LRU） ====================
+
+/**
+ * FNV-1a 64-bit 近似双哈希，避免短文本碰撞且无需异步 SubtleCrypto 开销
+ */
+export function hashText(text: string): string {
+  let h1 = 0x811c9dc5;
+  let h2 = 0x01000193;
+  for (let i = 0; i < text.length; i++) {
+    const ch = text.charCodeAt(i);
+    h1 ^= ch;
+    h1 = Math.imul(h1, 0x01000193);
+    h2 ^= ch + i;
+    h2 = Math.imul(h2, 0x85ebca6b);
+  }
+  return `${(h1 >>> 0).toString(36)}_${(h2 >>> 0).toString(36)}_${text.length.toString(36)}`;
+}
+
+export function buildCacheKey(
+  engineId: EngineId,
+  targetLang: LanguageCode,
+  text: string,
+): string {
+  return `${engineId}:${targetLang}:${hashText(text)}`;
+}
+
+async function getRawTranslationCache(): Promise<TranslationCacheMap> {
+  const raw = await chrome.storage.local.get('translationCache');
+  if (isPlainObject(raw.translationCache)) {
+    return raw.translationCache as TranslationCacheMap;
+  }
+  return {};
+}
+
+export async function getCachedTranslation(
+  engineId: EngineId,
+  targetLang: LanguageCode,
+  text: string,
+): Promise<string | null> {
+  const settings = await getCacheSettings();
+  if (!settings.enabled) return null;
+
+  const cache = await getRawTranslationCache();
+  const key = buildCacheKey(engineId, targetLang, text);
+  const entry = cache[key];
+  if (!entry) return null;
+
+  const now = Date.now();
+  const ttlMs = Math.max(1, settings.ttlDays) * 24 * 60 * 60 * 1000;
+  if (now - entry.createdAt > ttlMs) {
+    delete cache[key];
+    await chrome.storage.local.set({ translationCache: cache });
+    return null;
+  }
+
+  // 命中时更新 lastAccessedAt 以支持 LRU 淘汰
+  entry.lastAccessedAt = now;
+  cache[key] = entry;
+  await chrome.storage.local.set({ translationCache: cache });
+  return entry.text;
+}
+
+export async function setCachedTranslation(
+  engineId: EngineId,
+  targetLang: LanguageCode,
+  text: string,
+  translatedText: string,
+): Promise<void> {
+  const settings = await getCacheSettings();
+  if (!settings.enabled) return;
+
+  const cache = await getRawTranslationCache();
+  const now = Date.now();
+  const ttlMs = Math.max(1, settings.ttlDays) * 24 * 60 * 60 * 1000;
+  const maxEntries = Math.max(10, settings.maxEntries);
+
+  // 1. 清理已过期的条目
+  for (const [k, entry] of Object.entries(cache)) {
+    if (!entry || now - entry.createdAt > ttlMs) {
+      delete cache[k];
+    }
+  }
+
+  // 2. 写入新条目
+  const key = buildCacheKey(engineId, targetLang, text);
+  const newEntry: TranslationCacheEntry = {
+    text: translatedText,
+    createdAt: now,
+    lastAccessedAt: now,
+  };
+  cache[key] = newEntry;
+
+  // 3. 超出上限时按 lastAccessedAt 升序执行 LRU 淘汰
+  const keys = Object.keys(cache);
+  if (keys.length > maxEntries) {
+    const sorted = keys.sort((a, b) => {
+      const aTime = cache[a]?.lastAccessedAt ?? 0;
+      const bTime = cache[b]?.lastAccessedAt ?? 0;
+      return aTime - bTime;
+    });
+    const removeCount = keys.length - maxEntries;
+    for (let i = 0; i < removeCount; i++) {
+      const removeKey = sorted[i];
+      if (removeKey !== undefined) {
+        delete cache[removeKey];
+      }
+    }
+  }
+
+  await chrome.storage.local.set({ translationCache: cache });
+}
+
+export async function clearTranslationCache(): Promise<void> {
+  await chrome.storage.local.set({ translationCache: {} });
+}
+
+export async function getTranslationCacheStats(): Promise<CacheStats> {
+  const cache = await getRawTranslationCache();
+  const entryCount = Object.keys(cache).length;
+  const approxBytes = new TextEncoder().encode(JSON.stringify(cache)).length;
+  return { entryCount, approxBytes };
+}
+
+// ==================== Session Storage 读写（无状态后台） ====================
+
+export async function getSessionStorage(): Promise<SessionStorageSchema> {
+  const raw = (await chrome.storage.session.get(null)) as Partial<SessionStorageSchema>;
+  return deepMerge(DEFAULT_SESSION_STORAGE, raw);
+}
+
+export async function getTabState(tabId: number): Promise<TabTranslationState | null> {
+  const session = await getSessionStorage();
+  return session.tabStates[String(tabId)] ?? null;
+}
+
+export async function setTabState(
+  tabId: number,
+  state: TabTranslationState | null,
+): Promise<void> {
+  const session = await getSessionStorage();
+  const nextStates = { ...session.tabStates };
+  if (state === null) {
+    delete nextStates[String(tabId)];
+  } else {
+    nextStates[String(tabId)] = state;
+  }
+  await chrome.storage.session.set({ tabStates: nextStates });
+}
+
+export async function getRateLimitUntil(engineId: EngineId): Promise<number> {
+  const session = await getSessionStorage();
+  return session.rateLimitUntil[engineId] ?? 0;
+}
+
+export async function setRateLimitUntil(
+  engineId: EngineId,
+  untilTimestampMs: number,
+): Promise<void> {
+  const session = await getSessionStorage();
+  const nextLimits = { ...session.rateLimitUntil };
+  if (untilTimestampMs <= Date.now()) {
+    delete nextLimits[engineId];
+  } else {
+    nextLimits[engineId] = untilTimestampMs;
+  }
+  await chrome.storage.session.set({ rateLimitUntil: nextLimits });
+}
+
+// ==================== 初始化与工具类型 ====================
+
+export async function ensureDefaultStorageInitialized(): Promise<void> {
+  const syncSettings = await getSyncSettings();
+  await chrome.storage.sync.set(syncSettings);
+
+  const engineConfigs = await getEngineConfigs();
+  const cacheSettings = await getCacheSettings();
+  const glossary = await getGlossary();
+  await chrome.storage.local.set({
+    engineConfigs,
+    cacheSettings,
+    glossary,
+  });
+}
+
+export type DeepPartial<T> = {
+  [K in keyof T]?: T[K] extends Array<infer U>
+    ? Array<U>
+    : T[K] extends object
+      ? DeepPartial<T[K]>
+      : T[K];
+};
