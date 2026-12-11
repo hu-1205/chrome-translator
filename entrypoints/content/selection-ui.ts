@@ -6,6 +6,7 @@
  * - 所有动态文本均使用 textContent 渲染，避免 XSS
  */
 
+import { t } from '../../utils/i18n';
 import type {
   EngineId,
   LanguageCode,
@@ -92,6 +93,7 @@ export class SelectionTranslatorUI {
   private currentAnchor: AnchorRect | null = null;
   private mode: 'hidden' | 'icon' | 'card' = 'hidden';
   private cardState: CardState = { status: 'loading' };
+  private isCurrentFavorited = false;
   private requestSeq = 0;
 
   constructor(container: HTMLElement, getSettings: () => SyncStorageSchema) {
@@ -144,6 +146,7 @@ export class SelectionTranslatorUI {
     this.currentAnchor = anchor;
     this.mode = 'card';
     this.cardState = { status: 'loading' };
+    this.isCurrentFavorited = false;
     this.renderCard();
     void this.requestTranslation(text, bypassCache);
   }
@@ -153,11 +156,12 @@ export class SelectionTranslatorUI {
     this.root.replaceChildren();
     if (!this.currentAnchor) return;
 
+    const uiLang = this.getSettings().general.uiLanguage ?? 'zh-CN';
     const btn = document.createElement('button');
     btn.type = 'button';
     btn.className = 'ct-trigger-btn';
-    btn.title = '小胡翻译 · 点击翻译选中文本';
-    btn.setAttribute('aria-label', '小胡翻译：翻译选中文本');
+    btn.title = t('triggerBtnTitle', uiLang);
+    btn.setAttribute('aria-label', t('triggerBtnAria', uiLang));
     btn.textContent = '胡';
 
     const left = clamp(
@@ -219,7 +223,7 @@ export class SelectionTranslatorUI {
           status: 'error',
           error: {
             code: 'UNKNOWN_ERROR',
-            message: '后台服务未返回响应，请重试',
+            message: t('cardNoResponse', settings.general.uiLanguage),
             retryable: true,
           },
         };
@@ -239,8 +243,8 @@ export class SelectionTranslatorUI {
         error: {
           code: 'NETWORK_ERROR',
           message: errMsg.includes('Extension context invalidated')
-            ? '扩展刚刚重新加载，请刷新当前页面后再试'
-            : `消息通信失败：${errMsg || '请稍后重试'}`,
+            ? t('cardContextInvalid', settings.general.uiLanguage)
+            : t('cardCommError', settings.general.uiLanguage, { msg: errMsg || '' }),
           retryable: true,
         },
       };
@@ -255,10 +259,11 @@ export class SelectionTranslatorUI {
     if (!this.currentAnchor) return;
 
     const settings = this.getSettings();
+    const uiLang = settings.general.uiLanguage ?? 'zh-CN';
     const card = document.createElement('section');
     card.className = 'ct-card';
     card.setAttribute('role', 'dialog');
-    card.setAttribute('aria-label', '划词翻译结果');
+    card.setAttribute('aria-label', t('appName', uiLang));
 
     // 防止在卡片内部点击时冒泡触发外部关闭逻辑
     card.addEventListener('mousedown', (event) => {
@@ -280,7 +285,7 @@ export class SelectionTranslatorUI {
     brand.appendChild(dot);
 
     const title = document.createElement('span');
-    title.textContent = '小胡翻译';
+    title.textContent = t('appName', uiLang);
     brand.appendChild(title);
 
     if (this.cardState.status === 'success') {
@@ -295,7 +300,7 @@ export class SelectionTranslatorUI {
       if (result.fromCache) {
         const cacheBadge = document.createElement('span');
         cacheBadge.className = 'ct-badge ct-badge--cache';
-        cacheBadge.textContent = '缓存';
+        cacheBadge.textContent = t('metaCache', uiLang);
         brand.appendChild(cacheBadge);
       }
     }
@@ -303,8 +308,8 @@ export class SelectionTranslatorUI {
     const closeBtn = document.createElement('button');
     closeBtn.type = 'button';
     closeBtn.className = 'ct-close-btn';
-    closeBtn.title = '关闭 (Esc)';
-    closeBtn.setAttribute('aria-label', '关闭翻译卡片');
+    closeBtn.title = t('closeEsc', uiLang);
+    closeBtn.setAttribute('aria-label', t('closeEsc', uiLang));
     closeBtn.textContent = '×';
     closeBtn.addEventListener('click', () => this.hide());
 
@@ -330,7 +335,7 @@ export class SelectionTranslatorUI {
       loading.appendChild(spinner);
 
       const label = document.createElement('span');
-      label.textContent = '正在翻译中...';
+      label.textContent = t('translatingLong', uiLang);
       loading.appendChild(label);
 
       body.appendChild(loading);
@@ -346,7 +351,7 @@ export class SelectionTranslatorUI {
       const retryBtn = document.createElement('button');
       retryBtn.type = 'button';
       retryBtn.className = 'ct-action-btn ct-action-btn--primary';
-      retryBtn.textContent = '重试';
+      retryBtn.textContent = t('retry', uiLang);
       retryBtn.addEventListener('click', () => {
         if (this.currentText && this.currentAnchor) {
           this.openCardAndTranslate(this.currentText, this.currentAnchor, true);
@@ -386,25 +391,67 @@ export class SelectionTranslatorUI {
       const copyBtn = document.createElement('button');
       copyBtn.type = 'button';
       copyBtn.className = 'ct-action-btn';
-      copyBtn.textContent = '复制译文';
+      copyBtn.textContent = t('btnCopyTrans', uiLang);
       copyBtn.addEventListener('click', async () => {
         const copied = await copyTextToClipboard(translatedText);
         if (copied) {
-          copyBtn.textContent = '已复制';
+          copyBtn.textContent = t('copied', uiLang);
           copyBtn.classList.add('ct-action-btn--success');
           setTimeout(() => {
-            copyBtn.textContent = '复制译文';
+            copyBtn.textContent = t('btnCopyTrans', uiLang);
             copyBtn.classList.remove('ct-action-btn--success');
           }, 1500);
         }
       });
       actions.appendChild(copyBtn);
 
+      // 生词本收藏按钮（经后台写入 chrome.storage.local）
+      const favBtn = document.createElement('button');
+      favBtn.type = 'button';
+      favBtn.className = this.isCurrentFavorited
+        ? 'ct-action-btn ct-action-btn--success'
+        : 'ct-action-btn';
+      favBtn.textContent = this.isCurrentFavorited
+        ? t('btnFavorited', uiLang)
+        : t('btnFavorite', uiLang);
+      favBtn.addEventListener('click', async () => {
+        if (this.isCurrentFavorited) {
+          const msg: RuntimeMessage = {
+            type: 'REMOVE_VOCABULARY',
+            payload: { source: this.currentText },
+          };
+          await chrome.runtime.sendMessage(msg).catch(() => {});
+          this.isCurrentFavorited = false;
+        } else {
+          const msg: RuntimeMessage = {
+            type: 'ADD_VOCABULARY',
+            payload: {
+              source: this.currentText,
+              target: translatedText,
+              sourceLang:
+                this.cardState.status === 'success' && this.cardState.result.detectedSourceLang
+                  ? this.cardState.result.detectedSourceLang
+                  : settings.general.sourceLang,
+              targetLang: settings.general.targetLang,
+              url: window.location.href,
+              title: document.title,
+            },
+          };
+          await chrome.runtime.sendMessage(msg).catch(() => {});
+          this.isCurrentFavorited = true;
+        }
+        favBtn.textContent = this.isCurrentFavorited
+          ? t('btnFavorited', uiLang)
+          : t('btnFavorite', uiLang);
+        favBtn.classList.toggle('ct-action-btn--success', this.isCurrentFavorited);
+      });
+      actions.appendChild(favBtn);
+
       if (settings.selection.showTTS && 'speechSynthesis' in window) {
         const speakSourceBtn = document.createElement('button');
         speakSourceBtn.type = 'button';
         speakSourceBtn.className = 'ct-action-btn';
-        speakSourceBtn.textContent = '朗读原文';
+        speakSourceBtn.textContent = t('btnSpeakSource', uiLang);
         speakSourceBtn.addEventListener('click', () => {
           const sourceLang =
             this.cardState.status === 'success' && this.cardState.result.detectedSourceLang
@@ -417,7 +464,7 @@ export class SelectionTranslatorUI {
         const speakTargetBtn = document.createElement('button');
         speakTargetBtn.type = 'button';
         speakTargetBtn.className = 'ct-action-btn';
-        speakTargetBtn.textContent = '朗读译文';
+        speakTargetBtn.textContent = t('btnSpeakTarget', uiLang);
         speakTargetBtn.addEventListener('click', () => {
           this.speak(translatedText, settings.general.targetLang);
         });
@@ -427,7 +474,7 @@ export class SelectionTranslatorUI {
       const retryFooterBtn = document.createElement('button');
       retryFooterBtn.type = 'button';
       retryFooterBtn.className = 'ct-action-btn';
-      retryFooterBtn.textContent = '重新翻译';
+      retryFooterBtn.textContent = t('retranslate', uiLang);
       retryFooterBtn.addEventListener('click', () => {
         if (this.currentText && this.currentAnchor) {
           this.openCardAndTranslate(this.currentText, this.currentAnchor, true);

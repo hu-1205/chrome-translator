@@ -9,8 +9,10 @@
  */
 
 import {
+  addVocabularyEntry,
   buildCacheKey,
   clearTranslationCache,
+  clearVocabulary,
   ensureDefaultStorageInitialized,
   getCachedTranslation,
   getEngineConfig,
@@ -20,11 +22,14 @@ import {
   getTabState,
   getTranslationCacheStats,
   getUsageStats,
+  getVocabulary,
   recordUsageStats,
+  removeVocabularyEntry,
   resetUsageStats,
   setCachedTranslation,
   setCachedTranslationsBatch,
   setRateLimitUntil,
+  setSyncSettings,
   setTabState,
 } from '../utils/storage';
 import { getTranslatorAdapter } from '../utils/translators';
@@ -39,8 +44,65 @@ import type {
   LanguageCode,
   RuntimeMessage,
   RuntimeResponse,
+  SerializedTranslatorError,
   TranslateResultPayload,
+  UiLanguage,
 } from '../utils/types';
+
+/**
+ * 当界面语言为英文时，将后台标准化错误码映射为清晰的英文提示
+ */
+function localizeSerializedError(
+  error: SerializedTranslatorError,
+  uiLang: UiLanguage,
+): SerializedTranslatorError {
+  if (uiLang !== 'en') return error;
+  const statusSuffix = error.status ? ` (HTTP ${error.status})` : '';
+  switch (error.code) {
+    case 'AUTH_ERROR':
+      return {
+        ...error,
+        message: `Authentication failed${statusSuffix}. Please check your API key / APP ID.`,
+      };
+    case 'RATE_LIMITED': {
+      const sec = Math.max(1, Math.ceil((error.retryAfterMs ?? 15_000) / 1000));
+      return {
+        ...error,
+        message: `Rate limit reached${statusSuffix}. Please retry in ${sec}s.`,
+      };
+    }
+    case 'TIMEOUT':
+      return {
+        ...error,
+        message: 'Translation request timed out. Please check your network and retry.',
+      };
+    case 'NETWORK_ERROR':
+      return {
+        ...error,
+        message: `Network error${statusSuffix}. Check Base URL or grant host permission in Settings.`,
+      };
+    case 'INVALID_RESPONSE':
+      return {
+        ...error,
+        message: `Invalid response from translation service${statusSuffix}.`,
+      };
+    case 'UNSUPPORTED_ENGINE':
+      return {
+        ...error,
+        message: 'Selected engine is currently unavailable in this environment.',
+      };
+    case 'EMPTY_TEXT':
+      return {
+        ...error,
+        message: 'Text to translate cannot be empty.',
+      };
+    default:
+      return {
+        ...error,
+        message: 'Unexpected translation error. Please try again.',
+      };
+  }
+}
 
 const MENU_TRANSLATE_SELECTION = 'translator-menu-selection';
 const MENU_TOGGLE_PAGE = 'translator-menu-toggle-page';
@@ -229,6 +291,7 @@ async function handleTranslateText(payload: {
   }
 
   const [syncSettings, glossary] = await Promise.all([getSyncSettings(), getGlossary()]);
+  const uiLang = syncSettings.general.uiLanguage ?? 'zh-CN';
   const sourceLang = payload.sourceLang ?? syncSettings.general.sourceLang;
   const targetLang = payload.targetLang ?? syncSettings.general.targetLang;
   const requestedEngineId = payload.engineId ?? syncSettings.general.activeEngineId;
@@ -244,10 +307,17 @@ async function handleTranslateText(payload: {
   if (!hasRequiredCredentials(requestedEngineId, requestedConfig)) {
     effectiveEngineId = 'mock';
     usedFallback = requestedEngineId !== 'mock';
-    fallbackReason =
-      requestedEngineId === 'baidu'
-        ? `${requestedAdapter.name} 未配置 APP ID 或密钥，已自动切换至内置 Mock 引擎`
-        : `${requestedAdapter.name} 未配置 API Key，已自动切换至内置 Mock 引擎`;
+    if (uiLang === 'en') {
+      fallbackReason =
+        requestedEngineId === 'baidu'
+          ? 'Baidu Translate APP ID or Secret Key is not set; switched to built-in Mock engine.'
+          : `${requestedAdapter.id} API Key is not set; switched to built-in Mock engine.`;
+    } else {
+      fallbackReason =
+        requestedEngineId === 'baidu'
+          ? `${requestedAdapter.name} 未配置 APP ID 或密钥，已自动切换至内置 Mock 引擎`
+          : `${requestedAdapter.name} 未配置 API Key，已自动切换至内置 Mock 引擎`;
+    }
   }
 
   const effectiveConfig =
@@ -722,11 +792,13 @@ async function handleTestEngineConnection(payload: {
       sampleOutput: res.sampleOutput,
     };
   } catch (err) {
+    const syncSettings = await getSyncSettings().catch(() => null);
+    const uiLang: UiLanguage = syncSettings?.general.uiLanguage ?? 'zh-CN';
     return {
       ok: false,
       engineId: payload.engineId,
       latencyMs: Date.now() - startedAt,
-      error: normalizeTranslatorError(err, payload.engineId),
+      error: localizeSerializedError(normalizeTranslatorError(err, payload.engineId), uiLang),
     };
   }
 }
@@ -802,6 +874,22 @@ async function dispatchRuntimeMessage(
         const stats = await resetUsageStats();
         return { ok: true, data: stats };
       }
+      case 'GET_VOCABULARY': {
+        const list = await getVocabulary();
+        return { ok: true, data: list };
+      }
+      case 'ADD_VOCABULARY': {
+        const entry = await addVocabularyEntry(message.payload);
+        return { ok: true, data: entry };
+      }
+      case 'REMOVE_VOCABULARY': {
+        const list = await removeVocabularyEntry(message.payload);
+        return { ok: true, data: list };
+      }
+      case 'CLEAR_VOCABULARY': {
+        await clearVocabulary();
+        return { ok: true, data: true };
+      }
       default: {
         const exhaustiveCheck: never = message;
         return {
@@ -815,9 +903,11 @@ async function dispatchRuntimeMessage(
       }
     }
   } catch (err) {
+    const syncSettings = await getSyncSettings().catch(() => null);
+    const uiLang: UiLanguage = syncSettings?.general.uiLanguage ?? 'zh-CN';
     return {
       ok: false,
-      error: normalizeTranslatorError(err),
+      error: localizeSerializedError(normalizeTranslatorError(err), uiLang),
     };
   }
 }
@@ -842,6 +932,27 @@ export default defineBackground(() => {
         type: 'TOGGLE_PAGE_TRANSLATE',
       });
     }
+  });
+
+  chrome.commands.onCommand.addListener((command) => {
+    void (async () => {
+      const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
+      const tabId = tab?.id;
+      if (tabId === undefined) return;
+
+      if (command === 'toggle-page-translate') {
+        await sendCommandToTab(tabId, { type: 'TOGGLE_PAGE_TRANSLATE' });
+      } else if (command === 'toggle-display-mode') {
+        const current = await getSyncSettings();
+        const nextMode =
+          current.pageTranslate.displayMode === 'bilingual' ? 'replace' : 'bilingual';
+        await setSyncSettings({ pageTranslate: { displayMode: nextMode } });
+        await sendCommandToTab(tabId, {
+          type: 'SET_PAGE_DISPLAY_MODE',
+          payload: { displayMode: nextMode },
+        });
+      }
+    })();
   });
 
   chrome.tabs.onRemoved.addListener((tabId) => {

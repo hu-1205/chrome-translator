@@ -9,6 +9,13 @@ import {
   TARGET_LANGUAGE_OPTIONS,
   THEME_OPTIONS,
 } from '../../utils/constants';
+import {
+  applyI18nToDocument,
+  getLocalizedEngineMeta,
+  getLocalizedLanguageLabel,
+  getLocalizedThemeMeta,
+  t,
+} from '../../utils/i18n';
 import { getSyncSettings, setSyncSettings } from '../../utils/storage';
 import type {
   ContentCommandMessage,
@@ -66,11 +73,13 @@ let activeTabState: TabTranslationState | null = null;
 let lastQuickResult = '';
 
 function populateSelectOptions(): void {
+  const uiLang = currentSettings?.general.uiLanguage ?? 'zh-CN';
+
   selectEngine.replaceChildren();
   for (const engine of ENGINE_OPTIONS) {
     const opt = document.createElement('option');
     opt.value = engine.id;
-    opt.textContent = engine.label;
+    opt.textContent = getLocalizedEngineMeta(engine.id, engine, uiLang).label;
     selectEngine.appendChild(opt);
   }
 
@@ -78,7 +87,7 @@ function populateSelectOptions(): void {
   for (const lang of SOURCE_LANGUAGE_OPTIONS) {
     const opt = document.createElement('option');
     opt.value = lang.code;
-    opt.textContent = lang.label;
+    opt.textContent = getLocalizedLanguageLabel(lang.code, lang.label, uiLang);
     selectSourceLang.appendChild(opt);
   }
 
@@ -86,7 +95,7 @@ function populateSelectOptions(): void {
   for (const lang of TARGET_LANGUAGE_OPTIONS) {
     const opt = document.createElement('option');
     opt.value = lang.code;
-    opt.textContent = lang.label;
+    opt.textContent = getLocalizedLanguageLabel(lang.code, lang.label, uiLang);
     selectTargetLang.appendChild(opt);
   }
 }
@@ -104,10 +113,17 @@ function showPageHint(text: string | null): void {
 function renderUI(): void {
   if (!currentSettings) return;
 
+  const uiLang = currentSettings.general.uiLanguage ?? 'zh-CN';
+  applyI18nToDocument(uiLang, 'appName');
+  populateSelectOptions();
+
   const activeTheme = currentSettings.general.theme ?? 'default';
   document.body.setAttribute('data-theme', activeTheme);
-  const themeMeta = THEME_OPTIONS.find((t) => t.id === activeTheme);
-  btnCycleTheme.title = `当前皮肤：${themeMeta?.label ?? '松青极简'}（点击切换）`;
+  const themeMeta = THEME_OPTIONS.find((item) => item.id === activeTheme);
+  const localizedThemeName = themeMeta
+    ? getLocalizedThemeMeta(themeMeta.id, themeMeta, uiLang).label
+    : '';
+  btnCycleTheme.title = t('cycleThemeTitle', uiLang, { name: localizedThemeName });
 
   toggleEnabled.checked = currentSettings.general.enabled;
   selectEngine.value = currentSettings.general.activeEngineId;
@@ -118,12 +134,14 @@ function renderUI(): void {
   const displayMode = activeTabState?.displayMode ?? currentSettings.pageTranslate.displayMode;
 
   statusSubtitle.textContent = !currentSettings.general.enabled
-    ? '已全局暂停'
+    ? t('statusPaused', uiLang)
     : isTranslated
-      ? '当前页已翻译'
-      : '划词与整页就绪';
+      ? t('statusTranslated', uiLang)
+      : t('statusReady', uiLang);
 
-  btnPageTranslate.textContent = isTranslated ? '↺ 还原当前网页' : '整页双语翻译';
+  btnPageTranslate.textContent = isTranslated
+    ? t('btnRestorePage', uiLang)
+    : t('btnTranslatePage', uiLang);
   btnPageTranslate.classList.toggle('is-restore', isTranslated);
   btnPageTranslate.disabled = !activeHostname || !currentSettings.general.enabled;
 
@@ -149,7 +167,7 @@ function renderUI(): void {
       currentSettings.siteRules.disabledDomains,
     );
   } else {
-    currentDomainEl.textContent = '不支持此页面';
+    currentDomainEl.textContent = t('unsupportedPage', uiLang);
     checkAutoDomain.disabled = true;
     checkDisableDomain.disabled = true;
     checkAutoDomain.checked = false;
@@ -165,18 +183,25 @@ function formatCompactTokens(n: number): string {
 
 async function refreshUsageBar(): Promise<void> {
   try {
+    const uiLang = currentSettings?.general.uiLanguage ?? 'zh-CN';
     const msg: RuntimeMessage = { type: 'GET_USAGE_STATS' };
     const res = (await chrome.runtime.sendMessage(
       msg,
     )) as RuntimeResponse<UsageStats> | undefined;
     if (!res?.ok) return;
     const { today } = res.data;
-    const parts: string[] = [`今日 ${formatCompactTokens(today.totalTokens)} Token`];
     if (today.cachedPromptTokens > 0) {
-      parts.push(`命中折扣 ${formatCompactTokens(today.cachedPromptTokens)}`);
+      usageBarText.textContent = t('usageBarSummaryWithCache', uiLang, {
+        tokens: formatCompactTokens(today.totalTokens),
+        cached: formatCompactTokens(today.cachedPromptTokens),
+        hits: today.localCacheHits,
+      });
+    } else {
+      usageBarText.textContent = t('usageBarSummary', uiLang, {
+        tokens: formatCompactTokens(today.totalTokens),
+        hits: today.localCacheHits,
+      });
     }
-    parts.push(`缓存省 ${today.localCacheHits} 次`);
-    usageBarText.textContent = parts.join(' · ');
   } catch {
     // 忽略瞬时读取失败
   }
@@ -238,7 +263,7 @@ async function handleTogglePageTranslate(): Promise<void> {
       activeTabState = null;
     }
   } catch {
-    showPageHint('当前页面尚未注入脚本，请刷新该网页后重试。');
+    showPageHint(t('pageNotInjectedHint', currentSettings.general.uiLanguage));
   } finally {
     btnPageTranslate.disabled = false;
     renderUI();
@@ -293,10 +318,11 @@ async function handleQuickTranslate(): Promise<void> {
   const text = quickInput.value.trim();
   if (!text) return;
 
+  const uiLang = currentSettings.general.uiLanguage ?? 'zh-CN';
   btnQuickTranslate.disabled = true;
   quickResultWrap.hidden = false;
   quickResultWrap.classList.remove('is-error');
-  quickResultText.textContent = '正在翻译...';
+  quickResultText.textContent = t('translating', uiLang);
   quickResultMeta.textContent = '';
 
   const msg: RuntimeMessage = {
@@ -316,14 +342,15 @@ async function handleQuickTranslate(): Promise<void> {
 
     if (!res || !res.ok) {
       quickResultWrap.classList.add('is-error');
-      quickResultText.textContent = res && !res.ok ? res.error.message : '翻译失败，请重试';
+      quickResultText.textContent =
+        res && !res.ok ? res.error.message : t('quickTranslateFailed', uiLang);
       lastQuickResult = '';
     } else {
       lastQuickResult = res.data.translatedText;
       quickResultText.textContent = res.data.translatedText;
       const tags: string[] = [res.data.engineId];
-      if (res.data.fromCache) tags.push('缓存');
-      if (res.data.usedFallback) tags.push('已降级');
+      if (res.data.fromCache) tags.push(t('metaCache', uiLang));
+      if (res.data.usedFallback) tags.push(t('metaFallback', uiLang));
       quickResultMeta.textContent = tags.join(' · ');
     }
   } catch (err) {
@@ -441,14 +468,15 @@ function bindEvents(): void {
 
   btnCopyQuick.addEventListener('click', async () => {
     if (!lastQuickResult) return;
+    const uiLang = currentSettings.general.uiLanguage ?? 'zh-CN';
     try {
       await navigator.clipboard.writeText(lastQuickResult);
-      btnCopyQuick.textContent = '已复制';
+      btnCopyQuick.textContent = t('copied', uiLang);
     } catch {
-      btnCopyQuick.textContent = '复制失败';
+      btnCopyQuick.textContent = t('copyFailed', uiLang);
     }
     setTimeout(() => {
-      btnCopyQuick.textContent = '复制';
+      btnCopyQuick.textContent = t('copy', currentSettings.general.uiLanguage ?? 'zh-CN');
     }, 1200);
   });
 
@@ -462,6 +490,7 @@ function bindEvents(): void {
       void getSyncSettings().then((next) => {
         currentSettings = next;
         renderUI();
+        void refreshUsageBar();
       });
     } else if (areaName === 'session') {
       void loadActiveTabInfo().then(() => renderUI());
@@ -472,14 +501,10 @@ function bindEvents(): void {
 }
 
 async function init(): Promise<void> {
-  populateSelectOptions();
-  [currentSettings] = await Promise.all([
-    getSyncSettings(),
-    loadActiveTabInfo(),
-    refreshUsageBar(),
-  ]);
+  [currentSettings] = await Promise.all([getSyncSettings(), loadActiveTabInfo()]);
   bindEvents();
   renderUI();
+  void refreshUsageBar();
 }
 
 void init();

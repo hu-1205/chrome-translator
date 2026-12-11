@@ -22,6 +22,7 @@ import type {
   TranslationCacheMap,
   UsageBucket,
   UsageStats,
+  VocabularyEntry,
 } from './types';
 
 export const CURRENT_SCHEMA_VERSION = 2;
@@ -66,6 +67,8 @@ export const DEFAULT_SYNC_STORAGE: SyncStorageSchema = {
     disableInEditable: true,
     showTTS: true,
     autoCopyResult: false,
+    hoverTranslateEnabled: true,
+    hoverModifierKey: 'Alt',
   },
   pageTranslate: {
     displayMode: 'bilingual',
@@ -156,6 +159,7 @@ export const DEFAULT_LOCAL_STORAGE: LocalStorageSchema = {
   engineConfigs: DEFAULT_ENGINE_CONFIGS,
   cacheSettings: DEFAULT_CACHE_SETTINGS,
   glossary: [],
+  vocabulary: [],
   translationCache: {},
   usageStats: createDefaultUsageStats(),
 };
@@ -287,6 +291,78 @@ export async function getGlossary(): Promise<GlossaryEntry[]> {
 
 export async function setGlossary(entries: GlossaryEntry[]): Promise<void> {
   await chrome.storage.local.set({ glossary: entries });
+}
+
+// ==================== 生词本 / 划词收藏 ====================
+
+let vocabWriteChain: Promise<unknown> = Promise.resolve();
+function runVocabSerialized<T>(task: () => Promise<T>): Promise<T> {
+  const next = vocabWriteChain.then(task, task);
+  vocabWriteChain = next.then(
+    () => undefined,
+    () => undefined,
+  );
+  return next;
+}
+
+export async function getVocabulary(): Promise<VocabularyEntry[]> {
+  const raw = await chrome.storage.local.get('vocabulary');
+  return Array.isArray(raw.vocabulary) ? (raw.vocabulary as VocabularyEntry[]) : [];
+}
+
+export async function addVocabularyEntry(
+  input: Omit<VocabularyEntry, 'id' | 'createdAt'>,
+): Promise<VocabularyEntry> {
+  return runVocabSerialized(async () => {
+    const list = await getVocabulary();
+    const normSource = input.source.trim();
+    const existingIdx = list.findIndex(
+      (item) => item.source.trim().toLowerCase() === normSource.toLowerCase(),
+    );
+    const entry: VocabularyEntry = {
+      id: existingIdx >= 0 ? list[existingIdx]!.id : `voc_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
+      source: normSource,
+      target: input.target.trim(),
+      sourceLang: input.sourceLang,
+      targetLang: input.targetLang,
+      url: input.url,
+      title: input.title,
+      createdAt: Date.now(),
+    };
+    const nextList = [
+      entry,
+      ...list.filter((_, idx) => idx !== existingIdx),
+    ].slice(0, 2000);
+    await chrome.storage.local.set({ vocabulary: nextList });
+    return entry;
+  });
+}
+
+export async function removeVocabularyEntry(params: {
+  id?: string;
+  source?: string;
+}): Promise<VocabularyEntry[]> {
+  return runVocabSerialized(async () => {
+    const list = await getVocabulary();
+    const nextList = list.filter((item) => {
+      if (params.id && item.id === params.id) return false;
+      if (
+        params.source &&
+        item.source.trim().toLowerCase() === params.source.trim().toLowerCase()
+      ) {
+        return false;
+      }
+      return true;
+    });
+    await chrome.storage.local.set({ vocabulary: nextList });
+    return nextList;
+  });
+}
+
+export async function clearVocabulary(): Promise<void> {
+  await runVocabSerialized(async () => {
+    await chrome.storage.local.set({ vocabulary: [] });
+  });
 }
 
 // ==================== 翻译缓存（TTL + LRU） ====================

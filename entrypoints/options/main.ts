@@ -14,6 +14,15 @@ import {
   THEME_OPTIONS,
 } from '../../utils/constants';
 import {
+  type I18nKey,
+  applyI18nToDocument,
+  getLocalizedEngineMeta,
+  getLocalizedLanguageLabel,
+  getLocalizedPresetMeta,
+  getLocalizedThemeMeta,
+  t,
+} from '../../utils/i18n';
+import {
   DEFAULT_SYNC_STORAGE,
   getCacheSettings,
   getEngineConfigs,
@@ -43,6 +52,7 @@ import type {
   UiLanguage,
   UiTheme,
   UsageStats,
+  VocabularyEntry,
 } from '../../utils/types';
 import { normalizeDomain } from '../content/domain';
 
@@ -52,16 +62,19 @@ function req<T extends HTMLElement>(id: string): T {
   return el as T;
 }
 
-const SECTION_TITLES: Record<string, string> = {
-  general: '常规与语言',
-  appearance: '外观与皮肤',
-  engines: '翻译引擎 (BYOK)',
-  selection: '划词交互',
-  page: '整页样式与排除',
-  sites: '站点黑白名单',
-  glossary: '术语表',
-  data: '缓存与导入导出',
+const SECTION_TITLE_KEYS: Record<string, I18nKey> = {
+  general: 'navGeneral',
+  appearance: 'navAppearance',
+  engines: 'navEngines',
+  selection: 'navSelection',
+  page: 'navPage',
+  sites: 'navSites',
+  glossary: 'navGlossary',
+  vocabulary: 'navVocabulary',
+  data: 'navData',
 };
+
+let activeSection = 'general';
 
 const sectionTitleEl = req<HTMLHeadingElement>('section-title');
 const saveIndicator = req<HTMLSpanElement>('save-indicator');
@@ -106,6 +119,10 @@ const rowModifierKey = req<HTMLDivElement>('row-modifier-key');
 const selDisableEditable = req<HTMLInputElement>('sel-disable-editable');
 const selShowTts = req<HTMLInputElement>('sel-show-tts');
 const selAutoCopy = req<HTMLInputElement>('sel-auto-copy');
+const selHoverEnabled = req<HTMLInputElement>('sel-hover-enabled');
+const selHoverKey = req<HTMLSelectElement>('sel-hover-key');
+const rowHoverKey = req<HTMLDivElement>('row-hover-key');
+const btnOpenShortcuts = req<HTMLButtonElement>('btn-open-shortcuts');
 
 // 整页样式与排除
 const pageDisplayMode = req<HTMLSelectElement>('page-display-mode');
@@ -127,6 +144,12 @@ const glossaryTarget = req<HTMLInputElement>('glossary-target');
 const glossaryCase = req<HTMLInputElement>('glossary-case');
 const btnAddGlossary = req<HTMLButtonElement>('btn-add-glossary');
 const glossaryListEl = req<HTMLDivElement>('glossary-list');
+
+// 生词本
+const vocabSearch = req<HTMLInputElement>('vocab-search');
+const btnExportVocab = req<HTMLButtonElement>('btn-export-vocab');
+const btnClearVocab = req<HTMLButtonElement>('btn-clear-vocab');
+const vocabListEl = req<HTMLDivElement>('vocab-list');
 
 // 缓存与导入导出
 const statTodayTotal = req<HTMLDivElement>('stat-today-total');
@@ -152,16 +175,22 @@ let syncSettings: SyncStorageSchema;
 let engineConfigs: EngineConfigMap;
 let cacheSettings: CacheSettings;
 let glossary: GlossaryEntry[] = [];
+let vocabulary: VocabularyEntry[] = [];
 let editingEngineId: EngineId = 'openai-compatible';
 let saveBadgeTimer: number | null = null;
 
-function flashSaved(label = '已自动保存'): void {
-  saveIndicator.textContent = label;
+function getUiLang(): UiLanguage {
+  return syncSettings?.general.uiLanguage ?? 'zh-CN';
+}
+
+function flashSaved(label?: string): void {
+  const lang = getUiLang();
+  saveIndicator.textContent = label ?? t('autoSaved', lang);
   if (saveBadgeTimer !== null) {
     window.clearTimeout(saveBadgeTimer);
   }
   saveBadgeTimer = window.setTimeout(() => {
-    saveIndicator.textContent = '所有更改实时自动保存';
+    saveIndicator.textContent = t('autoSaveDefault', getUiLang());
   }, 1800);
 }
 
@@ -174,11 +203,13 @@ function debounce<T extends (...args: never[]) => void>(fn: T, delayMs = 300): T
 }
 
 function populateStaticOptions(): void {
+  const lang = getUiLang();
+
   optSourceLang.replaceChildren();
   for (const item of SOURCE_LANGUAGE_OPTIONS) {
     const opt = document.createElement('option');
     opt.value = item.code;
-    opt.textContent = item.label;
+    opt.textContent = getLocalizedLanguageLabel(item.code, item.label, lang);
     optSourceLang.appendChild(opt);
   }
 
@@ -186,39 +217,42 @@ function populateStaticOptions(): void {
   for (const item of TARGET_LANGUAGE_OPTIONS) {
     const opt = document.createElement('option');
     opt.value = item.code;
-    opt.textContent = item.label;
+    opt.textContent = getLocalizedLanguageLabel(item.code, item.label, lang);
     optTargetLang.appendChild(opt);
   }
 
   optActiveEngine.replaceChildren();
   optFallbackEngine.replaceChildren();
   for (const eng of ENGINE_OPTIONS) {
+    const localized = getLocalizedEngineMeta(eng.id, eng, lang);
     const o1 = document.createElement('option');
     o1.value = eng.id;
-    o1.textContent = eng.label;
+    o1.textContent = localized.label;
     optActiveEngine.appendChild(o1);
 
     const o2 = document.createElement('option');
     o2.value = eng.id;
-    o2.textContent = eng.label;
+    o2.textContent = localized.label;
     optFallbackEngine.appendChild(o2);
   }
 
   pageStylePreset.replaceChildren();
   for (const preset of STYLE_PRESET_OPTIONS) {
+    const localized = getLocalizedPresetMeta(preset.id, preset, lang);
     const opt = document.createElement('option');
     opt.value = preset.id;
-    opt.textContent = `${preset.label} — ${preset.description}`;
+    opt.textContent = `${localized.label} — ${localized.description}`;
     pageStylePreset.appendChild(opt);
   }
 
   engineTabsEl.replaceChildren();
   for (const eng of ENGINE_OPTIONS) {
+    const localized = getLocalizedEngineMeta(eng.id, eng, lang);
     const btn = document.createElement('button');
     btn.type = 'button';
     btn.className = 'engine-tab';
     btn.dataset.engineId = eng.id;
-    btn.textContent = eng.label;
+    btn.textContent = localized.label;
     btn.addEventListener('click', () => {
       editingEngineId = eng.id;
       renderEngineEditor();
@@ -228,6 +262,7 @@ function populateStaticOptions(): void {
 
   themeGalleryEl.replaceChildren();
   for (const theme of THEME_OPTIONS) {
+    const localized = getLocalizedThemeMeta(theme.id, theme, lang);
     const card = document.createElement('button');
     card.type = 'button';
     card.className = 'theme-card';
@@ -248,13 +283,13 @@ function populateStaticOptions(): void {
     const tierBadge = document.createElement('span');
     if (theme.tier === 'vip') {
       tierBadge.className = 'theme-tier-badge theme-tier-badge--vip';
-      tierBadge.textContent = 'VIP';
+      tierBadge.textContent = t('tierVip', lang);
     } else if (theme.tier === 'limited-free') {
       tierBadge.className = 'theme-tier-badge theme-tier-badge--limited';
-      tierBadge.textContent = '限免';
+      tierBadge.textContent = t('tierLimited', lang);
     } else {
       tierBadge.className = 'theme-tier-badge theme-tier-badge--free';
-      tierBadge.textContent = '免费';
+      tierBadge.textContent = t('tierFree', lang);
     }
 
     headerRow.appendChild(swatches);
@@ -262,11 +297,11 @@ function populateStaticOptions(): void {
 
     const nameEl = document.createElement('div');
     nameEl.className = 'theme-card-name';
-    nameEl.textContent = theme.label;
+    nameEl.textContent = localized.label;
 
     const descEl = document.createElement('div');
     descEl.className = 'theme-card-desc';
-    descEl.textContent = theme.description;
+    descEl.textContent = localized.description;
 
     card.appendChild(headerRow);
     card.appendChild(nameEl);
@@ -278,7 +313,9 @@ function populateStaticOptions(): void {
         general: { theme: nextTheme },
       });
       applyThemeUI(nextTheme);
-      flashSaved(`已切换至「${theme.label}」皮肤`);
+      const curLang = getUiLang();
+      const curName = getLocalizedThemeMeta(theme.id, theme, curLang).label;
+      flashSaved(t('themeSwitched', curLang, { name: curName }));
     });
 
     themeGalleryEl.appendChild(card);
@@ -293,6 +330,12 @@ function applyThemeUI(theme: UiTheme): void {
 }
 
 function renderAllForms(): void {
+  const lang = getUiLang();
+  applyI18nToDocument(lang, 'appSettingsTitle');
+  populateStaticOptions();
+  const titleKey = SECTION_TITLE_KEYS[activeSection] ?? 'navGeneral';
+  sectionTitleEl.textContent = t(titleKey, lang);
+
   // 1. 常规与皮肤
   applyThemeUI(syncSettings.general.theme ?? 'default');
   optEnabled.checked = syncSettings.general.enabled;
@@ -315,6 +358,9 @@ function renderAllForms(): void {
   selDisableEditable.checked = syncSettings.selection.disableInEditable;
   selShowTts.checked = syncSettings.selection.showTTS;
   selAutoCopy.checked = syncSettings.selection.autoCopyResult;
+  selHoverEnabled.checked = syncSettings.selection.hoverTranslateEnabled ?? true;
+  selHoverKey.value = syncSettings.selection.hoverModifierKey ?? 'Alt';
+  rowHoverKey.style.display = selHoverEnabled.checked ? 'flex' : 'none';
 
   // 4. 整页样式与排除
   pageDisplayMode.value = syncSettings.pageTranslate.displayMode;
@@ -329,8 +375,9 @@ function renderAllForms(): void {
   sitesAutoDomains.value = syncSettings.siteRules.autoTranslateDomains.join('\n');
   sitesDisabledDomains.value = syncSettings.siteRules.disabledDomains.join('\n');
 
-  // 6. 术语表
+  // 6. 术语表与生词本
   renderGlossaryList();
+  renderVocabularyList();
 
   // 7. 缓存
   cacheEnabled.checked = cacheSettings.enabled;
@@ -347,16 +394,18 @@ function updateStylePreview(): void {
 }
 
 function renderEngineEditor(): void {
+  const lang = getUiLang();
   const meta = ENGINE_OPTIONS.find((e) => e.id === editingEngineId) ?? ENGINE_OPTIONS[0]!;
+  const localizedMeta = getLocalizedEngineMeta(meta.id, meta, lang);
   const cfg = engineConfigs[editingEngineId];
 
   engineTabsEl.querySelectorAll<HTMLButtonElement>('.engine-tab').forEach((btn) => {
     btn.classList.toggle('active', btn.dataset.engineId === editingEngineId);
   });
 
-  engineDescEl.textContent = meta.description;
+  engineDescEl.textContent = localizedMeta.description;
   engApiKey.type = 'password';
-  btnToggleKey.textContent = '显示';
+  btnToggleKey.textContent = t('show', lang);
   engAppId.value = cfg.appId ?? '';
   engApiKey.value = cfg.apiKey;
   engBaseUrl.value = cfg.baseUrl;
@@ -375,15 +424,13 @@ function renderEngineEditor(): void {
   openaiPresetBar.style.display = editingEngineId === 'openai-compatible' ? 'flex' : 'none';
 
   if (isBaidu) {
-    labelApiKey.textContent = '密钥 / Secret Key（仅本地保存）';
-    engApiKey.placeholder = '请输入百度翻译开放平台的密钥';
-    descBaseUrl.textContent =
-      '默认 https://fanyi-api.baidu.com/api/trans/vip/translate（如测试遇跨域提示，点击下方「授权该接口域名权限」即可）';
+    labelApiKey.textContent = t('fieldApiKeyBaiduLabel', lang);
+    engApiKey.placeholder = t('fieldApiKeyBaiduPlaceholder', lang);
+    descBaseUrl.textContent = t('fieldBaseUrlDescBaidu', lang);
   } else {
-    labelApiKey.textContent = 'API Key（仅本地保存）';
-    engApiKey.placeholder = 'sk-...';
-    descBaseUrl.textContent =
-      '支持 OpenAI、DeepSeek (https://api.deepseek.com/v1)、OpenRouter、硅基流动或本地 Ollama (http://localhost:11434/v1)';
+    labelApiKey.textContent = t('fieldApiKeyLabel', lang);
+    engApiKey.placeholder = t('fieldApiKeyPlaceholder', lang);
+    descBaseUrl.textContent = t('fieldBaseUrlDescOpenAI', lang);
   }
 
   testResultEl.textContent = '';
@@ -422,11 +469,12 @@ async function refreshOriginPermissionButton(): Promise<void> {
 }
 
 function renderGlossaryList(): void {
+  const lang = getUiLang();
   glossaryListEl.replaceChildren();
   if (glossary.length === 0) {
     const empty = document.createElement('div');
     empty.className = 'glossary-empty';
-    empty.textContent = '暂无术语条目，在上方添加后将自动作用于翻译提示词与 Mock 引擎。';
+    empty.textContent = t('glossaryEmpty', lang);
     glossaryListEl.appendChild(empty);
     return;
   }
@@ -469,14 +517,14 @@ function renderGlossaryList(): void {
       void saveGlossary();
     });
     const caseSpan = document.createElement('span');
-    caseSpan.textContent = '区分大小写';
+    caseSpan.textContent = t('glossaryCaseSensitive', lang);
     caseLabel.appendChild(caseInput);
     caseLabel.appendChild(caseSpan);
 
     const delBtn = document.createElement('button');
     delBtn.type = 'button';
     delBtn.className = 'btn-danger';
-    delBtn.textContent = '删除';
+    delBtn.textContent = t('delete', lang);
     delBtn.addEventListener('click', () => {
       glossary = glossary.filter((g) => g.id !== item.id);
       void saveGlossary();
@@ -496,11 +544,127 @@ async function saveGlossary(): Promise<void> {
   flashSaved();
 }
 
+async function refreshVocabulary(): Promise<void> {
+  const msg: RuntimeMessage = { type: 'GET_VOCABULARY' };
+  const res = (await chrome.runtime.sendMessage(
+    msg,
+  )) as RuntimeResponse<VocabularyEntry[]> | undefined;
+  if (res?.ok) {
+    vocabulary = res.data;
+    renderVocabularyList();
+  }
+}
+
+function renderVocabularyList(): void {
+  const lang = getUiLang();
+  const keyword = vocabSearch.value.trim().toLowerCase();
+  const filtered = keyword
+    ? vocabulary.filter(
+        (item) =>
+          item.source.toLowerCase().includes(keyword) ||
+          item.target.toLowerCase().includes(keyword),
+      )
+    : vocabulary;
+
+  vocabListEl.replaceChildren();
+  if (filtered.length === 0) {
+    const empty = document.createElement('div');
+    empty.className = 'glossary-empty';
+    empty.textContent = t('vocabEmpty', lang);
+    vocabListEl.appendChild(empty);
+    return;
+  }
+
+  for (const item of filtered) {
+    const card = document.createElement('div');
+    card.className = 'vocab-card';
+
+    const content = document.createElement('div');
+    content.className = 'vocab-content';
+
+    const src = document.createElement('div');
+    src.className = 'vocab-source';
+    src.textContent = item.source;
+
+    const tgt = document.createElement('div');
+    tgt.className = 'vocab-target';
+    tgt.textContent = item.target;
+
+    const meta = document.createElement('div');
+    meta.className = 'vocab-meta';
+    const dateStr = new Date(item.createdAt).toLocaleString(lang === 'en' ? 'en-US' : 'zh-CN');
+    const langSpan = document.createElement('span');
+    langSpan.textContent = `${item.sourceLang} → ${item.targetLang} · ${dateStr}`;
+    meta.appendChild(langSpan);
+
+    if (item.url && /^https?:\/\//i.test(item.url)) {
+      const link = document.createElement('a');
+      link.href = item.url;
+      link.target = '_blank';
+      link.rel = 'noopener noreferrer';
+      link.textContent = item.title?.slice(0, 32) || t('vocabSourceLink', lang);
+      meta.appendChild(link);
+    }
+
+    content.appendChild(src);
+    content.appendChild(tgt);
+    content.appendChild(meta);
+
+    const actions = document.createElement('div');
+    actions.className = 'vocab-actions';
+
+    if ('speechSynthesis' in window) {
+      const speakBtn = document.createElement('button');
+      speakBtn.type = 'button';
+      speakBtn.className = 'btn-secondary';
+      speakBtn.textContent = t('btnSpeakSource', lang);
+      speakBtn.addEventListener('click', () => {
+        try {
+          window.speechSynthesis.cancel();
+          const utter = new SpeechSynthesisUtterance(item.source);
+          if (item.sourceLang && item.sourceLang !== 'auto') {
+            utter.lang = item.sourceLang;
+          }
+          window.speechSynthesis.speak(utter);
+        } catch {
+          // 忽略语音合成异常
+        }
+      });
+      actions.appendChild(speakBtn);
+    }
+
+    const delBtn = document.createElement('button');
+    delBtn.type = 'button';
+    delBtn.className = 'btn-danger';
+    delBtn.textContent = t('delete', lang);
+    delBtn.addEventListener('click', async () => {
+      const msg: RuntimeMessage = {
+        type: 'REMOVE_VOCABULARY',
+        payload: { id: item.id },
+      };
+      const res = (await chrome.runtime.sendMessage(
+        msg,
+      )) as RuntimeResponse<VocabularyEntry[]> | undefined;
+      if (res?.ok) {
+        vocabulary = res.data;
+        renderVocabularyList();
+        flashSaved();
+      }
+    });
+    actions.appendChild(delBtn);
+
+    card.appendChild(content);
+    card.appendChild(actions);
+    vocabListEl.appendChild(card);
+  }
+}
+
 function formatNumber(n: number): string {
-  return n.toLocaleString('zh-CN');
+  return n.toLocaleString(getUiLang() === 'en' ? 'en-US' : 'zh-CN');
 }
 
 async function refreshUsageStats(): Promise<void> {
+  const lang = getUiLang();
   const msg: RuntimeMessage = { type: 'GET_USAGE_STATS' };
   const res = (await chrome.runtime.sendMessage(
     msg,
@@ -508,25 +672,35 @@ async function refreshUsageStats(): Promise<void> {
   if (!res?.ok) return;
   const { today, total } = res.data;
   statTodayTotal.textContent = formatNumber(today.totalTokens);
-  statTodayIo.textContent = `输入 ${formatNumber(today.promptTokens)} / 输出 ${formatNumber(today.completionTokens)}`;
+  statTodayIo.textContent = t('statIoDetail', lang, {
+    in: formatNumber(today.promptTokens),
+    out: formatNumber(today.completionTokens),
+  });
   statTodayPromptCache.textContent = formatNumber(today.cachedPromptTokens);
-  statTodayReqs.textContent = `今日 API 请求 ${formatNumber(today.requests)} 次`;
+  statTodayReqs.textContent = t('statTodayReqs', lang, { count: formatNumber(today.requests) });
   statTotalTokens.textContent = formatNumber(total.totalTokens);
-  statTotalIo.textContent = `输入 ${formatNumber(total.promptTokens)} / 输出 ${formatNumber(total.completionTokens)}`;
-  statLocalHits.textContent = `${formatNumber(total.localCacheHits)} 次`;
-  statTotalReqs.textContent = `累计 API 请求 ${formatNumber(total.requests)} 次`;
+  statTotalIo.textContent = t('statIoDetail', lang, {
+    in: formatNumber(total.promptTokens),
+    out: formatNumber(total.completionTokens),
+  });
+  statLocalHits.textContent = t('statHitsUnit', lang, { count: formatNumber(total.localCacheHits) });
+  statTotalReqs.textContent = t('statTotalReqs', lang, { count: formatNumber(total.requests) });
 }
 
 async function refreshCacheStats(): Promise<void> {
+  const lang = getUiLang();
   const msg: RuntimeMessage = { type: 'GET_CACHE_STATS' };
   const res = (await chrome.runtime.sendMessage(
     msg,
   )) as RuntimeResponse<CacheStats> | undefined;
   if (res?.ok) {
     const kb = (res.data.approxBytes / 1024).toFixed(1);
-    cacheStatsText.textContent = `当前已缓存 ${res.data.entryCount} 条译文（约 ${kb} KB）`;
+    cacheStatsText.textContent = t('cacheStatsText', lang, {
+      count: res.data.entryCount,
+      kb,
+    });
   } else {
-    cacheStatsText.textContent = '无法读取缓存统计';
+    cacheStatsText.textContent = t('cacheStatsError', lang);
   }
 }
 
@@ -542,13 +716,17 @@ function parseLinesUnique(raw: string, normalizer?: (v: string) => string): stri
 function switchSection(target: string): void {
   const navButtons = Array.from(document.querySelectorAll<HTMLButtonElement>('.nav-item'));
   const panels = Array.from(document.querySelectorAll<HTMLElement>('.panel'));
-  const validTarget = SECTION_TITLES[target] ? target : 'general';
+  const validTarget = SECTION_TITLE_KEYS[target] ? target : 'general';
+  activeSection = validTarget;
   navButtons.forEach((b) => b.classList.toggle('active', b.dataset.section === validTarget));
   panels.forEach((p) => p.classList.toggle('active', p.dataset.panel === validTarget));
-  sectionTitleEl.textContent = SECTION_TITLES[validTarget] ?? '设置';
+  const titleKey = SECTION_TITLE_KEYS[validTarget] ?? 'navGeneral';
+  sectionTitleEl.textContent = t(titleKey, getUiLang());
   if (validTarget === 'data') {
     void refreshCacheStats();
     void refreshUsageStats();
+  } else if (validTarget === 'vocabulary') {
+    void refreshVocabulary();
   }
 }
 
@@ -566,7 +744,7 @@ function bindNavigation(): void {
 
   // 支持通过 URL hash（例如 options.html#engines）直达对应设置面板
   const initialHash = window.location.hash.replace(/^#/, '');
-  if (initialHash && SECTION_TITLES[initialHash]) {
+  if (initialHash && SECTION_TITLE_KEYS[initialHash]) {
     switchSection(initialHash);
   }
 }
@@ -574,10 +752,12 @@ function bindNavigation(): void {
 function bindFormEvents(): void {
   // 1. 常规
   const saveGeneral = async () => {
+    const prevUiLang = syncSettings.general.uiLanguage;
+    const nextUiLang = optUiLang.value as UiLanguage;
     syncSettings = await setSyncSettings({
       general: {
         enabled: optEnabled.checked,
-        uiLanguage: optUiLang.value as UiLanguage,
+        uiLanguage: nextUiLang,
         sourceLang: optSourceLang.value,
         targetLang: optTargetLang.value,
         skipNativePage: optSkipNative.checked,
@@ -585,6 +765,11 @@ function bindFormEvents(): void {
         fallbackEngineId: optFallbackEngine.value as EngineId,
       },
     });
+    if (prevUiLang !== nextUiLang) {
+      renderAllForms();
+      void refreshCacheStats();
+      void refreshUsageStats();
+    }
     flashSaved();
   };
   [
@@ -608,7 +793,7 @@ function bindFormEvents(): void {
       systemPrompt: engSystemPrompt.value,
     };
     engineConfigs = await setEngineConfigs({ [editingEngineId]: patch });
-    flashSaved('引擎配置已保存（仅存本地）');
+    flashSaved(t('engineSavedLocal', getUiLang()));
     void refreshOriginPermissionButton();
   }, 250);
 
@@ -626,7 +811,7 @@ function bindFormEvents(): void {
       engineConfigs = await setEngineConfigs({
         'openai-compatible': { baseUrl, model },
       });
-      flashSaved(`已应用预设：${chip.textContent?.trim() ?? model}`);
+      flashSaved(t('presetApplied', getUiLang(), { name: chip.textContent?.trim() ?? model }));
       void refreshOriginPermissionButton();
     });
   });
@@ -634,7 +819,7 @@ function bindFormEvents(): void {
   btnToggleKey.addEventListener('click', () => {
     const isHidden = engApiKey.type === 'password';
     engApiKey.type = isHidden ? 'text' : 'password';
-    btnToggleKey.textContent = isHidden ? '隐藏' : '显示';
+    btnToggleKey.textContent = t(isHidden ? 'hide' : 'show', getUiLang());
   });
 
   btnGrantOrigin.addEventListener('click', async () => {
@@ -645,18 +830,19 @@ function bindFormEvents(): void {
       if (granted) {
         btnGrantOrigin.hidden = true;
         testResultEl.className = 'test-result ok';
-        testResultEl.textContent = `已授权域名访问：${pattern}`;
+        testResultEl.textContent = t('originGranted', getUiLang(), { pattern });
       }
     } catch {
       testResultEl.className = 'test-result err';
-      testResultEl.textContent = '域名权限申请被取消或格式不支持';
+      testResultEl.textContent = t('originDenied', getUiLang());
     }
   });
 
   btnTestEngine.addEventListener('click', async () => {
+    const lang = getUiLang();
     btnTestEngine.disabled = true;
     testResultEl.className = 'test-result';
-    testResultEl.textContent = '正在测试连通性...';
+    testResultEl.textContent = t('testingConn', lang);
 
     const override: Partial<EngineConfig> = {
       appId: engAppId.value.trim(),
@@ -682,27 +868,33 @@ function bindFormEvents(): void {
 
       if (res?.ok && res.data.ok) {
         testResultEl.className = 'test-result ok';
-        testResultEl.textContent = `连接成功（${res.data.latencyMs}ms）· 样例译文：${res.data.sampleOutput ?? ''}`;
+        testResultEl.textContent = t('testSuccess', lang, {
+          ms: res.data.latencyMs,
+          sample: res.data.sampleOutput ?? '',
+        });
       } else {
         const errMsg = res?.ok
           ? res.data.error?.message
           : res && !res.ok
             ? res.error.message
-            : '测试失败';
+            : 'Error';
         testResultEl.className = 'test-result err';
-        testResultEl.textContent = `连接失败：${errMsg ?? '未知错误'}`;
+        testResultEl.textContent = t('testFailed', lang, { msg: errMsg ?? 'Unknown' });
       }
     } catch (err) {
       testResultEl.className = 'test-result err';
-      testResultEl.textContent = `测试异常：${err instanceof Error ? err.message : String(err)}`;
+      testResultEl.textContent = t('testError', lang, {
+        msg: err instanceof Error ? err.message : String(err),
+      });
     } finally {
       btnTestEngine.disabled = false;
     }
   });
 
-  // 3. 划词交互
+  // 3. 划词交互与悬停单段翻译
   const saveSelection = async () => {
     rowModifierKey.style.display = selTriggerMode.value === 'modifier' ? 'flex' : 'none';
+    rowHoverKey.style.display = selHoverEnabled.checked ? 'flex' : 'none';
     syncSettings = await setSyncSettings({
       selection: {
         enabled: selEnabled.checked,
@@ -711,6 +903,8 @@ function bindFormEvents(): void {
         disableInEditable: selDisableEditable.checked,
         showTTS: selShowTts.checked,
         autoCopyResult: selAutoCopy.checked,
+        hoverTranslateEnabled: selHoverEnabled.checked,
+        hoverModifierKey: selHoverKey.value as ModifierKey,
       },
     });
     flashSaved();
@@ -722,7 +916,13 @@ function bindFormEvents(): void {
     selDisableEditable,
     selShowTts,
     selAutoCopy,
+    selHoverEnabled,
+    selHoverKey,
   ].forEach((el) => el.addEventListener('change', () => void saveSelection()));
+
+  btnOpenShortcuts.addEventListener('click', () => {
+    void chrome.tabs.create({ url: 'chrome://extensions/shortcuts' });
+  });
 
   // 4. 整页样式与排除
   const savePageSettings = debounce(async () => {
@@ -791,6 +991,43 @@ function bindFormEvents(): void {
     renderGlossaryList();
   });
 
+  // 6.5 生词本搜索、导出 CSV 与清空
+  vocabSearch.addEventListener('input', () => renderVocabularyList());
+
+  btnExportVocab.addEventListener('click', () => {
+    if (vocabulary.length === 0) return;
+    const escapeCsv = (val: string) => `"${val.replace(/"/g, '""')}"`;
+    const header = ['Source', 'Translation', 'SourceLang', 'TargetLang', 'URL', 'CreatedAt'];
+    const rows = vocabulary.map((v) =>
+      [
+        escapeCsv(v.source),
+        escapeCsv(v.target),
+        escapeCsv(v.sourceLang),
+        escapeCsv(v.targetLang),
+        escapeCsv(v.url ?? ''),
+        escapeCsv(new Date(v.createdAt).toISOString()),
+      ].join(','),
+    );
+    // 加 UTF-8 BOM 防止 Excel 打开中文乱码
+    const csv = `\uFEFF${header.join(',')}\n${rows.join('\n')}`;
+    const blob = new Blob([csv], { type: 'text/csv;charset=utf-8' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `xiaohu-vocabulary-${new Date().toISOString().slice(0, 10)}.csv`;
+    a.click();
+    URL.revokeObjectURL(url);
+    flashSaved(t('vocabExported', getUiLang(), { count: vocabulary.length }));
+  });
+
+  btnClearVocab.addEventListener('click', async () => {
+    const msg: RuntimeMessage = { type: 'CLEAR_VOCABULARY' };
+    await chrome.runtime.sendMessage(msg);
+    vocabulary = [];
+    renderVocabularyList();
+    flashSaved(t('vocabCleared', getUiLang()));
+  });
+
   // 7. 缓存与导入导出
   const saveCacheCfg = debounce(async () => {
     cacheSettings = await setCacheSettings({
@@ -809,14 +1046,14 @@ function bindFormEvents(): void {
     const msg: RuntimeMessage = { type: 'RESET_USAGE_STATS' };
     await chrome.runtime.sendMessage(msg);
     await refreshUsageStats();
-    flashSaved('用量统计已重置');
+    flashSaved(t('usageReset', getUiLang()));
   });
 
   btnClearCache.addEventListener('click', async () => {
     const msg: RuntimeMessage = { type: 'CLEAR_CACHE' };
     await chrome.runtime.sendMessage(msg);
     await refreshCacheStats();
-    flashSaved('缓存已清空');
+    flashSaved(t('cacheCleared', getUiLang()));
   });
 
   btnExportConfig.addEventListener('click', () => {
@@ -850,7 +1087,7 @@ function bindFormEvents(): void {
 
     dataFeedback.hidden = false;
     dataFeedback.className = 'feedback-text';
-    dataFeedback.textContent = '已导出脱敏配置 JSON（所有 API Key 已自动剔除）。';
+    dataFeedback.textContent = t('exportSuccess', getUiLang());
   });
 
   btnImportConfig.addEventListener('click', () => {
@@ -963,12 +1200,14 @@ function bindFormEvents(): void {
       renderAllForms();
       dataFeedback.hidden = false;
       dataFeedback.className = 'feedback-text';
-      dataFeedback.textContent = '配置导入成功并已生效（原有本地 API Key 保持安全未覆盖）。';
-      flashSaved('配置已导入');
+      dataFeedback.textContent = t('importSuccess', getUiLang());
+      flashSaved(t('configImported', getUiLang()));
     } catch (err) {
       dataFeedback.hidden = false;
       dataFeedback.className = 'feedback-text err';
-      dataFeedback.textContent = `导入失败：JSON 格式无效（${err instanceof Error ? err.message : String(err)}）`;
+      dataFeedback.textContent = t('importFailed', getUiLang(), {
+        msg: err instanceof Error ? err.message : String(err),
+      });
     }
   });
 
@@ -978,15 +1217,17 @@ function bindFormEvents(): void {
       void getSyncSettings().then((next) => {
         syncSettings = next;
         renderAllForms();
+        void refreshCacheStats();
+        void refreshUsageStats();
       });
     } else if (areaName === 'local') {
       void refreshUsageStats();
+      void refreshVocabulary();
     }
   });
 }
 
 async function init(): Promise<void> {
-  populateStaticOptions();
   [syncSettings, engineConfigs, cacheSettings, glossary] = await Promise.all([
     getSyncSettings(),
     getEngineConfigs(),
@@ -998,6 +1239,7 @@ async function init(): Promise<void> {
   renderAllForms();
   void refreshCacheStats();
   void refreshUsageStats();
+  void refreshVocabulary();
 }
 
 void init();

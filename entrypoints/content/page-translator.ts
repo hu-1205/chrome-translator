@@ -9,6 +9,7 @@
  * - 支持「双语对照 (bilingual) / 仅看译文 (replace)」无损切换、4 种视觉预设与一键干净还原
  */
 
+import { t } from '../../utils/i18n';
 import type {
   BatchTranslateItemResult,
   LanguageCode,
@@ -418,6 +419,116 @@ export class PageTranslator {
     return this.isTranslated;
   }
 
+  /**
+   * 悬停单段精准翻译（最省 Token）：
+   * - 若鼠标所指段落已有译文，则移除该段译文（一键开关）
+   * - 否则仅请求并挂载这一段的译文，不触发整页扫描
+   */
+  public async toggleSingleBlockAtPoint(clientX: number, clientY: number): Promise<void> {
+    const settings = this.getSettings();
+    if (!settings.general.enabled) return;
+
+    const hit = document.elementFromPoint(clientX, clientY);
+    if (!hit || !(hit instanceof HTMLElement)) return;
+
+    // 若点在已生成的译文节点上，找到对应记录直接移除
+    const existingTransNode = hit.closest(`[${TRANSLATION_NODE_ATTR}="translation"]`);
+    if (existingTransNode) {
+      const idx = this.records.findIndex((r) => r.transNode === existingTransNode);
+      if (idx >= 0) {
+        const rec = this.records[idx]!;
+        this.restoreOriginalContent(rec);
+        rec.transNode.remove();
+        this.records.splice(idx, 1);
+        this.trackedHosts.delete(rec.hostEl);
+      }
+      return;
+    }
+
+    const skipTags = new Set<string>(HARD_SKIP_TAGS);
+    for (const tag of settings.pageTranslate.skipTags) {
+      const cleaned = tag.trim().toLowerCase();
+      if (cleaned) skipTags.add(cleaned);
+    }
+
+    // 向上寻找最近的候选正文块
+    let targetEl: HTMLElement | null = hit;
+    while (targetEl && targetEl !== document.body) {
+      const tag = targetEl.tagName.toLowerCase();
+      if (skipTags.has(tag)) return;
+      const role = targetEl.getAttribute('role')?.trim().toLowerCase();
+      if (role && HARD_SKIP_ROLES.has(role)) return;
+      if (BLOCK_CANDIDATE_TAGS.has(tag)) break;
+      targetEl = targetEl.parentElement;
+    }
+    if (!targetEl || targetEl === document.body) return;
+
+    // 若该段已翻译，再次轻按触发键则还原这一段
+    const existingIdx = this.records.findIndex((r) => r.hostEl === targetEl);
+    if (existingIdx >= 0) {
+      const rec = this.records[existingIdx]!;
+      this.restoreOriginalContent(rec);
+      rec.transNode.remove();
+      this.records.splice(existingIdx, 1);
+      this.trackedHosts.delete(rec.hostEl);
+      return;
+    }
+
+    if (resolveInsertPlacement(targetEl) === 'skip') return;
+
+    const rawText = (targetEl.innerText || targetEl.textContent || '')
+      .replace(/\s+/g, ' ')
+      .trim();
+    if (
+      isSkippableText(rawText) ||
+      rawText.length > MAX_BLOCK_TEXT_LENGTH ||
+      isBlockAlreadyTargetLanguage(rawText, settings.general.targetLang)
+    ) {
+      return;
+    }
+
+    this.ensureStyleInjected(settings.pageTranslate.fontSizeScale);
+    this.trackedHosts.add(targetEl);
+
+    const msg: RuntimeMessage = {
+      type: 'TRANSLATE_TEXT',
+      payload: {
+        text: rawText,
+        sourceLang: settings.general.sourceLang,
+        targetLang: settings.general.targetLang,
+        engineId: settings.general.activeEngineId,
+      },
+    };
+
+    try {
+      const res = (await chrome.runtime.sendMessage(
+        msg,
+      )) as RuntimeResponse<{ translatedText: string }> | undefined;
+      if (!targetEl.isConnected) return;
+      if (res?.ok && res.data.translatedText) {
+        if (!isRedundantTranslation(rawText, res.data.translatedText)) {
+          this.mountTranslatedNode(
+            `hover_${++this.blockSeq}`,
+            { element: targetEl, text: rawText },
+            res.data.translatedText,
+            'done',
+            settings,
+          );
+        }
+      } else if (res && !res.ok) {
+        this.mountTranslatedNode(
+          `hover_${++this.blockSeq}`,
+          { element: targetEl, text: rawText },
+          `[Error] ${res.error.message}`,
+          'error',
+          settings,
+        );
+      }
+    } catch {
+      this.trackedHosts.delete(targetEl);
+    }
+  }
+
   public async toggle(overrideDisplayMode?: PageDisplayMode): Promise<void> {
     if (this.isTranslated) {
       await this.restore();
@@ -805,21 +916,28 @@ export class PageTranslator {
       this.hidePillTimer = null;
     }
 
+    const uiLang = this.getSettings().general.uiLanguage ?? 'zh-CN';
     this.progressPill.removeAttribute('data-translator-hidden');
     const modeLabel =
       this.currentStrategy === 'full'
-        ? '全量翻译'
+        ? t('pillModeFull', uiLang)
         : this.currentStrategy === 'viewport'
-          ? '视口按需'
-          : '智能渐进';
+          ? t('pillModeViewport', uiLang)
+          : t('pillModePreload', uiLang);
 
     if (this.inFlightCount > 0 || this.queuedBlocks.length > 0) {
       if (this.progressTextEl) {
-        this.progressTextEl.textContent = `小胡翻译 · ${modeLabel}中 (${this.completedCount}/${this.totalQueuedCount})`;
+        this.progressTextEl.textContent = t('pillRunning', uiLang, {
+          mode: modeLabel,
+          done: this.completedCount,
+          total: this.totalQueuedCount,
+        });
       }
     } else {
       if (this.progressTextEl) {
-        this.progressTextEl.textContent = `小胡翻译 · 已译 ${this.completedCount} 段`;
+        this.progressTextEl.textContent = t('pillDone', uiLang, {
+          done: this.completedCount,
+        });
       }
       this.hidePillTimer = window.setTimeout(() => {
         this.progressPill?.setAttribute('data-translator-hidden', '1');

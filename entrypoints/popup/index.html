@@ -13,12 +13,12 @@
         <div class="brand">
           <span class="brand-badge">胡</span>
           <div class="brand-text">
-            <h1 class="brand-title">小胡翻译</h1>
-            <p class="brand-sub" id="status-subtitle">就绪</p>
+            <h1 class="brand-title" data-i18n="appName">小胡翻译</h1>
+            <p class="brand-sub" id="status-subtitle" data-i18n="statusReady">就绪</p>
           </div>
         </div>
         <div class="header-actions">
-          <label class="switch" title="全局开关">
+          <label class="switch" data-i18n-title="toggleGlobalTitle" title="全局开关">
             <input type="checkbox" id="toggle-enabled" />
             <span class="slider"></span>
           </label>
@@ -41,6 +41,7 @@
             type="button"
             class="icon-btn"
             id="btn-open-options"
+            data-i18n-title="openOptionsTitle"
             title="打开完整设置页"
             aria-label="打开完整设置页"
           >
@@ -55,36 +56,38 @@
       <!-- 主操作区：整页翻译 / 还原 + 双语/仅译文 + 3档渐进策略 -->
       <section class="hero-card">
         <div class="page-action-row">
-          <button type="button" class="primary-btn" id="btn-page-translate">
+          <button type="button" class="primary-btn" id="btn-page-translate" data-i18n="btnTranslatePage">
             整页双语翻译
           </button>
           <div class="segmented" role="group" aria-label="显示模式">
-            <button type="button" class="seg-btn active" data-mode="bilingual">双语</button>
-            <button type="button" class="seg-btn" data-mode="replace">仅译文</button>
+            <button type="button" class="seg-btn active" data-mode="bilingual" data-i18n="modeBilingual">双语</button>
+            <button type="button" class="seg-btn" data-mode="replace" data-i18n="modeReplace">仅译文</button>
           </div>
           <span
             class="help-tip help-tip--right"
             tabindex="0"
+            data-i18n-tip="tipPageAction"
             data-tip="一键翻译当前网页正文或无损还原，自动跳过代码块与输入框；右侧可随时切换「双语对照」或「仅看译文」。"
           >?</span>
         </div>
         <div class="strategy-row">
           <span class="label-with-tip">
-            <span class="strategy-label">翻译级别</span>
+            <span class="strategy-label" data-i18n="labelStrategy">翻译级别</span>
             <span
               class="help-tip"
               tabindex="0"
+              data-i18n-tip="tipStrategy"
               data-tip="全量：立即翻译整页；智能渐进：预加载当前屏上下250px；滚到哪翻哪：仅翻当前窗口且停留220ms触发，最省Token。"
             >?</span>
           </span>
           <div class="segmented segmented--sm" role="group" aria-label="整页翻译加载策略">
-            <button type="button" class="seg-btn" data-strategy="full" title="触发后直接翻译整页全部段落">
+            <button type="button" class="seg-btn" data-strategy="full" data-i18n="strategyFullShort">
               全量
             </button>
-            <button type="button" class="seg-btn active" data-strategy="preload" title="视口优先 + 上下 250px 提前预加载">
+            <button type="button" class="seg-btn active" data-strategy="preload" data-i18n="strategyPreloadShort">
               智能渐进
             </button>
-            <button type="button" class="seg-btn" data-strategy="viewport" title="仅翻译当前窗口可见区域，滚到哪翻到哪，最省额度">
+            <button type="button" class="seg-btn" data-strategy="viewport" data-i18n="strategyViewportShort">
               滚到哪翻哪
             </button>
           </div>
@@ -96,15 +99,16 @@
       <section class="card">
         <div class="field-row">
           <span class="label-with-tip">
-            <label class="field-label" for="select-engine">引擎</label>
+            <label class="field-label" for="select-engine" data-i18n="labelEngine">引擎</label>
             <span
               class="help-tip"
               tabindex="0"
+              data-i18n-tip="tipEngine"
               data-tip="划词、整页与快捷查词共用当前引擎。API Key 仅存本机；未配置 Key 时自动走内置 Mock 调试。"
             >?</span>
           </span>
           <select id="select-engine" class="select-input"></select>
-          <button type="button" class="pill-btn" id="btn-config-engine" title="配置 API Key 与接口地址">
+          <button type="button" class="pill-btn" id="btn-config-engine" data-i18n="btnConfigKey">
             配置 Key
           </button>
         </div>
@@ -114,6 +118,7 @@
             type="button"
             class="swap-btn"
             id="btn-swap-lang"
+            data-i18n-title="swapLangTitle"
             title="互换源语言与目标语言"
             aria-label="互换语言"
           >
@@ -132,10 +137,11 @@
       <section class="card" id="site-rules-card">
         <div class="site-header">
           <span class="label-with-tip">
-            <span class="section-label">当前站点</span>
+            <span class="section-label" data-i18n="labelCurrentSite">当前站点</span>
             <span
               class="help-tip"
               tabindex="0"
+              data-i18n-tip="tipCurrentSite"
               data-tip="按域名配置自动整页翻译或完全禁用小胡翻译，两项互斥，实时生效无需刷新。"
             >?</span>
           </span>
@@ -143,14 +149,14 @@
         </div>
         <div class="site-toggles">
           <label class="toggle-row">
-            <span class="toggle-row-text">打开该站点时自动整页翻译</span>
+            <span class="toggle-row-text" data-i18n="autoTranslateSite">打开该站点时自动整页翻译</span>
             <span class="mini-switch">
               <input type="checkbox" id="check-auto-domain" />
               <span class="mini-slider"></span>
             </span>
           </label>
           <label class="toggle-row">
-            <span class="toggle-row-text">在此站点禁用小胡翻译</span>
+            <span class="toggle-row-text" data-i18n="disableOnSite">在此站点禁用小胡翻译</span>
             <span class="mini-switch">
               <input type="checkbox" id="check-disable-domain" />
               <span class="mini-slider mini-slider--danger"></span>
@@ -163,14 +169,15 @@
       <section class="card">
         <div class="quick-header">
           <span class="label-with-tip">
-            <span class="section-label">快捷查词</span>
+            <span class="section-label" data-i18n="labelQuickLookup">快捷查词</span>
             <span
               class="help-tip"
               tabindex="0"
+              data-i18n-tip="tipQuickLookup"
               data-tip="随时输入单词或句子快速翻译，支持 Ctrl+Enter 发送，结果自动复用本地缓存。"
             >?</span>
           </span>
-          <button type="button" class="pill-btn pill-btn--primary" id="btn-quick-translate">
+          <button type="button" class="pill-btn pill-btn--primary" id="btn-quick-translate" data-i18n="translate">
             翻译
           </button>
         </div>
@@ -178,21 +185,22 @@
           id="quick-input"
           class="quick-textarea"
           rows="2"
+          data-i18n-placeholder="quickPlaceholder"
           placeholder="输入文本，按 Ctrl+Enter 立即翻译..."
         ></textarea>
         <div id="quick-result-wrap" class="quick-result" hidden>
           <div id="quick-result-text" class="quick-result-text"></div>
           <div class="quick-result-footer">
             <span id="quick-result-meta" class="quick-meta"></span>
-            <button type="button" class="text-btn" id="btn-copy-quick">复制</button>
+            <button type="button" class="text-btn" id="btn-copy-quick" data-i18n="copy">复制</button>
           </div>
         </div>
       </section>
 
       <!-- 底部轻量 Token 用量条 -->
-      <footer class="usage-bar" id="usage-bar" title="点击前往设置页查看详细 Token 用量统计">
+      <footer class="usage-bar" id="usage-bar" data-i18n-title="usageBarTitle" title="点击前往设置页查看详细 Token 用量统计">
         <span id="usage-bar-text">今日 0 Token · 缓存省 0 次</span>
-        <span class="usage-bar-link">详情 ›</span>
+        <span class="usage-bar-link" data-i18n="details">详情 ›</span>
       </footer>
     </div>
 

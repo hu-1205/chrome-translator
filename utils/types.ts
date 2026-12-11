@@ -65,6 +65,9 @@ export interface SelectionSettings {
   disableInEditable: boolean;
   showTTS: boolean;
   autoCopyResult: boolean;
+  /** 悬停单段翻译（鼠标指到段落后轻按修饰键只翻该段，极省 Token） */
+  hoverTranslateEnabled: boolean;
+  hoverModifierKey: ModifierKey;
 }
 
 export interface PageTranslateSettings {
@@ -146,10 +149,22 @@ export interface UsageStats {
   total: UsageBucket;
 }
 
+export interface VocabularyEntry {
+  id: string;
+  source: string;
+  target: string;
+  sourceLang: LanguageCode;
+  targetLang: LanguageCode;
+  url?: string;
+  title?: string;
+  createdAt: number;
+}
+
 export interface LocalStorageSchema {
   engineConfigs: EngineConfigMap;
   cacheSettings: CacheSettings;
   glossary: GlossaryEntry[];
+  vocabulary: VocabularyEntry[];
   translationCache: TranslationCacheMap;
   usageStats: UsageStats;
 }
@@ -299,6 +314,20 @@ export type RuntimeMessage =
     }
   | {
       type: 'RESET_USAGE_STATS';
+    }
+  | {
+      type: 'GET_VOCABULARY';
+    }
+  | {
+      type: 'ADD_VOCABULARY';
+      payload: Omit<VocabularyEntry, 'id' | 'createdAt'>;
+    }
+  | {
+      type: 'REMOVE_VOCABULARY';
+      payload: { id?: string; source?: string };
+    }
+  | {
+      type: 'CLEAR_VOCABULARY';
     };
 
 /** 后台主动向 Content Script 下发的指令消息 */

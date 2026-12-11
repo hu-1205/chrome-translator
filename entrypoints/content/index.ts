@@ -81,6 +81,7 @@ export default defineContentScript({
     const pageTranslator = new PageTranslator(() => settings);
     let lastPointerX = window.innerWidth / 2;
     let lastPointerY = 120;
+    let hoverKeyPending = false;
 
     const ui = await createShadowRootUi(ctx, {
       name: 'chrome-translator-selection-ui',
@@ -164,10 +165,42 @@ export default defineContentScript({
       }, 10);
     };
 
+    const onMouseMove = (event: MouseEvent) => {
+      lastPointerX = event.clientX;
+      lastPointerY = event.clientY;
+    };
+
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.key === 'Escape' && selectionUI?.isVisible()) {
         selectionUI.hide();
+        return;
       }
+
+      const hoverKey = settings.selection.hoverModifierKey ?? 'Alt';
+      if (
+        settings.general.enabled &&
+        settings.selection.hoverTranslateEnabled &&
+        !isDomainInList(window.location.hostname, settings.siteRules.disabledDomains)
+      ) {
+        if (event.key === hoverKey && !event.repeat) {
+          hoverKeyPending = true;
+        } else if (hoverKeyPending) {
+          // 按下了其他组合键（如 Alt+T），取消单按悬停翻译，绝不干扰快捷键
+          hoverKeyPending = false;
+        }
+      }
+    };
+
+    const onKeyUp = (event: KeyboardEvent) => {
+      const hoverKey = settings.selection.hoverModifierKey ?? 'Alt';
+      if (!hoverKeyPending || event.key !== hoverKey) return;
+      hoverKeyPending = false;
+
+      if (isEditableElement(document.activeElement)) return;
+      const selection = window.getSelection();
+      if (selection && !selection.isCollapsed) return;
+
+      void pageTranslator.toggleSingleBlockAtPoint(lastPointerX, lastPointerY);
     };
 
     const onRuntimeMessage = (
@@ -273,17 +306,21 @@ export default defineContentScript({
       void pageTranslator.translatePage({ isAutoTrigger: true });
     }
 
+    document.addEventListener('mousemove', onMouseMove, { passive: true });
     document.addEventListener('mousedown', onMouseDown, true);
     document.addEventListener('mouseup', onMouseUp, true);
     document.addEventListener('keydown', onKeyDown, true);
+    document.addEventListener('keyup', onKeyUp, true);
     chrome.runtime.onMessage.addListener(onRuntimeMessage);
     chrome.storage.onChanged.addListener(onStorageChanged);
 
     ctx.onInvalidated(() => {
       pageTranslator.dispose();
+      document.removeEventListener('mousemove', onMouseMove);
       document.removeEventListener('mousedown', onMouseDown, true);
       document.removeEventListener('mouseup', onMouseUp, true);
       document.removeEventListener('keydown', onKeyDown, true);
+      document.removeEventListener('keyup', onKeyUp, true);
       chrome.runtime.onMessage.removeListener(onRuntimeMessage);
       chrome.storage.onChanged.removeListener(onStorageChanged);
     });
