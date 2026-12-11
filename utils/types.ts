@@ -1,0 +1,303 @@
+/**
+ * 全局核心类型定义、存储数据结构与统一消息协议
+ */
+
+/** 支持的翻译引擎 ID */
+export type EngineId =
+  | 'mock'
+  | 'openai-compatible'
+  | 'baidu'
+  | 'chrome-builtin'
+  | 'deepl';
+
+/** 划词触发模式 */
+export type SelectionTriggerMode = 'icon' | 'direct' | 'modifier';
+
+/** 划词修饰键 */
+export type ModifierKey = 'Alt' | 'Control' | 'Shift' | 'Meta';
+
+/** 整页翻译展示模式 */
+export type PageDisplayMode = 'bilingual' | 'replace';
+
+/** 整页翻译视觉预设 */
+export type PageStylePreset = 'subtle' | 'highlight' | 'underline' | 'quote';
+
+/** 整页翻译加载策略：全量 / 智能预加载 / 严格视口按需 */
+export type PageLoadingStrategy = 'full' | 'preload' | 'viewport';
+
+/** 界面语言 */
+export type UiLanguage = 'zh-CN' | 'en';
+
+/** 界面皮肤主题 */
+export type UiTheme = 'default' | 'cyber' | 'healing' | 'strawberry' | 'cream';
+
+/** 常用语言代码（支持 auto 及自定义 ISO 639-1 / BCP-47 字符串） */
+export type LanguageCode =
+  | 'auto'
+  | 'zh-CN'
+  | 'zh-TW'
+  | 'en'
+  | 'ja'
+  | 'ko'
+  | 'fr'
+  | 'de'
+  | 'es'
+  | 'ru'
+  | (string & {});
+
+// ==================== chrome.storage.sync ====================
+
+export interface GeneralSettings {
+  enabled: boolean;
+  uiLanguage: UiLanguage;
+  theme: UiTheme;
+  sourceLang: LanguageCode;
+  targetLang: LanguageCode;
+  skipNativePage: boolean;
+  activeEngineId: EngineId;
+  fallbackEngineId: EngineId;
+}
+
+export interface SelectionSettings {
+  enabled: boolean;
+  triggerMode: SelectionTriggerMode;
+  modifierKey: ModifierKey;
+  disableInEditable: boolean;
+  showTTS: boolean;
+  autoCopyResult: boolean;
+}
+
+export interface PageTranslateSettings {
+  displayMode: PageDisplayMode;
+  loadingStrategy: PageLoadingStrategy;
+  stylePreset: PageStylePreset;
+  fontSizeScale: number;
+  skipTags: string[];
+  customExcludeSelectors: string[];
+}
+
+export interface SiteRulesSettings {
+  autoTranslateDomains: string[];
+  disabledDomains: string[];
+}
+
+export interface SyncStorageSchema {
+  schemaVersion: number;
+  general: GeneralSettings;
+  selection: SelectionSettings;
+  pageTranslate: PageTranslateSettings;
+  siteRules: SiteRulesSettings;
+}
+
+// ==================== chrome.storage.local ====================
+
+export interface EngineConfig {
+  appId?: string;
+  apiKey: string;
+  baseUrl: string;
+  model: string;
+  maxConcurrency: number;
+  systemPrompt: string;
+}
+
+export type EngineConfigMap = Record<EngineId, EngineConfig>;
+
+export interface CacheSettings {
+  enabled: boolean;
+  ttlDays: number;
+  maxEntries: number;
+}
+
+export interface GlossaryEntry {
+  id: string;
+  source: string;
+  target: string;
+  caseSensitive: boolean;
+}
+
+export interface TranslationCacheEntry {
+  text: string;
+  createdAt: number;
+  lastAccessedAt: number;
+}
+
+export type TranslationCacheMap = Record<string, TranslationCacheEntry>;
+
+export interface LocalStorageSchema {
+  engineConfigs: EngineConfigMap;
+  cacheSettings: CacheSettings;
+  glossary: GlossaryEntry[];
+  translationCache: TranslationCacheMap;
+}
+
+// ==================== chrome.storage.session ====================
+
+export interface TabTranslationState {
+  isTranslated: boolean;
+  displayMode: PageDisplayMode;
+  targetLang: LanguageCode;
+  engineId: EngineId;
+}
+
+export interface SessionStorageSchema {
+  /** Key 为字符串化的 tabId */
+  tabStates: Record<string, TabTranslationState>;
+  /** Key 为引擎 ID，值为限流结束的毫秒时间戳 */
+  rateLimitUntil: Partial<Record<EngineId, number>>;
+}
+
+// ==================== 翻译引擎适配器接口 ====================
+
+export type TranslatorErrorCode =
+  | 'AUTH_ERROR'
+  | 'RATE_LIMITED'
+  | 'TIMEOUT'
+  | 'NETWORK_ERROR'
+  | 'INVALID_RESPONSE'
+  | 'UNSUPPORTED_ENGINE'
+  | 'EMPTY_TEXT'
+  | 'UNKNOWN_ERROR';
+
+export interface SerializedTranslatorError {
+  code: TranslatorErrorCode;
+  message: string;
+  status?: number;
+  retryable: boolean;
+  retryAfterMs?: number;
+  engineId?: EngineId;
+}
+
+export interface TranslateRequestParams {
+  text: string;
+  sourceLang: LanguageCode;
+  targetLang: LanguageCode;
+  engineConfig: EngineConfig;
+  glossary?: GlossaryEntry[];
+  signal?: AbortSignal;
+}
+
+export interface TranslateResultPayload {
+  translatedText: string;
+  engineId: EngineId;
+  detectedSourceLang?: LanguageCode;
+  fromCache: boolean;
+  usedFallback: boolean;
+  fallbackReason?: string;
+}
+
+export interface EngineConnectionTestResult {
+  ok: boolean;
+  engineId: EngineId;
+  latencyMs: number;
+  sampleOutput?: string;
+  error?: SerializedTranslatorError;
+}
+
+export interface TranslatorAdapter {
+  readonly id: EngineId;
+  readonly name: string;
+  readonly requiresApiKey: boolean;
+  translate(params: TranslateRequestParams): Promise<{
+    translatedText: string;
+    detectedSourceLang?: LanguageCode;
+  }>;
+  testConnection(config: EngineConfig): Promise<{
+    sampleOutput: string;
+  }>;
+}
+
+// ==================== 统一消息协议（判别联合） ====================
+
+export type RuntimeMessage =
+  | {
+      type: 'TRANSLATE_TEXT';
+      payload: {
+        text: string;
+        sourceLang?: LanguageCode;
+        targetLang?: LanguageCode;
+        engineId?: EngineId;
+        bypassCache?: boolean;
+      };
+    }
+  | {
+      type: 'TRANSLATE_BATCH';
+      payload: {
+        items: Array<{ id: string; text: string }>;
+        sourceLang?: LanguageCode;
+        targetLang?: LanguageCode;
+        engineId?: EngineId;
+        bypassCache?: boolean;
+      };
+    }
+  | {
+      type: 'TEST_ENGINE_CONNECTION';
+      payload: {
+        engineId: EngineId;
+        configOverride?: Partial<EngineConfig>;
+      };
+    }
+  | {
+      type: 'GET_TAB_STATE';
+      payload: {
+        tabId?: number;
+      };
+    }
+  | {
+      type: 'SET_TAB_STATE';
+      payload: {
+        tabId?: number;
+        state: TabTranslationState | null;
+      };
+    }
+  | {
+      type: 'CLEAR_CACHE';
+    }
+  | {
+      type: 'GET_CACHE_STATS';
+    };
+
+/** 后台主动向 Content Script 下发的指令消息 */
+export type ContentCommandMessage =
+  | {
+      type: 'CONTEXT_MENU_TRANSLATE_SELECTION';
+      payload: {
+        text: string;
+      };
+    }
+  | {
+      type: 'TOGGLE_PAGE_TRANSLATE';
+      payload?: {
+        displayMode?: PageDisplayMode;
+      };
+    }
+  | {
+      type: 'RESTORE_PAGE_TRANSLATE';
+    }
+  | {
+      type: 'SET_PAGE_DISPLAY_MODE';
+      payload: {
+        displayMode: PageDisplayMode;
+      };
+    };
+
+export interface BatchTranslateItemResult {
+  id: string;
+  ok: boolean;
+  data?: TranslateResultPayload;
+  error?: SerializedTranslatorError;
+}
+
+export interface CacheStats {
+  entryCount: number;
+  approxBytes: number;
+}
+
+export type RuntimeResponse<T = unknown> =
+  | {
+      ok: true;
+      data: T;
+    }
+  | {
+      ok: false;
+      error: SerializedTranslatorError;
+    };

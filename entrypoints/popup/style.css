@@ -1,0 +1,910 @@
+:root {
+  --brand-start: #0f766e;
+  --brand-end: #2563eb;
+  --brand-solid: #1d4ed8;
+  --surface: #ffffff;
+  --bg: #f4f6fa;
+  --border: #e5e9f2;
+  --text-main: #0f172a;
+  --text-sub: #64748b;
+  --radius-card: 14px;
+}
+
+* {
+  box-sizing: border-box;
+  margin: 0;
+  padding: 0;
+}
+
+body {
+  width: 360px;
+  font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', sans-serif;
+  font-size: 13px;
+  color: var(--text-main);
+  background: var(--bg);
+  line-height: 1.45;
+  -webkit-font-smoothing: antialiased;
+}
+
+.popup-app {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 14px;
+}
+
+/* 顶部栏 */
+.popup-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 2px 2px 4px;
+}
+
+.brand {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.brand-badge {
+  width: 34px;
+  height: 34px;
+  border-radius: 10px;
+  background: linear-gradient(135deg, var(--brand-start), var(--brand-end));
+  color: #ffffff;
+  font-weight: 700;
+  font-size: 16px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  box-shadow: 0 4px 12px rgba(15, 118, 110, 0.25);
+}
+
+.brand-title {
+  font-size: 15px;
+  font-weight: 700;
+  color: var(--text-main);
+  letter-spacing: -0.01em;
+}
+
+.brand-sub {
+  font-size: 11px;
+  color: var(--text-sub);
+  margin-top: 1px;
+}
+
+.header-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.icon-btn {
+  width: 32px;
+  height: 32px;
+  border-radius: 9px;
+  border: 1px solid var(--border);
+  background: var(--surface);
+  color: #475569;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  transition: all 0.16s ease;
+  box-shadow: 0 1px 2px rgba(15, 23, 42, 0.04);
+}
+
+.icon-btn:hover {
+  background: #eff6ff;
+  border-color: #bfdbfe;
+  color: var(--brand-end);
+  transform: translateY(-1px);
+}
+
+/* 主开关 */
+.switch {
+  position: relative;
+  display: inline-block;
+  width: 40px;
+  height: 22px;
+}
+
+.switch input {
+  opacity: 0;
+  width: 0;
+  height: 0;
+}
+
+.slider {
+  position: absolute;
+  inset: 0;
+  cursor: pointer;
+  background: #cbd5e1;
+  border-radius: 999px;
+  transition: background 0.2s ease;
+}
+
+.slider::before {
+  content: '';
+  position: absolute;
+  width: 16px;
+  height: 16px;
+  left: 3px;
+  bottom: 3px;
+  background: #ffffff;
+  border-radius: 50%;
+  box-shadow: 0 1px 3px rgba(15, 23, 42, 0.2);
+  transition: transform 0.2s cubic-bezier(0.34, 1.56, 0.64, 1);
+}
+
+.switch input:checked + .slider {
+  background: linear-gradient(135deg, var(--brand-start), var(--brand-end));
+}
+
+.switch input:checked + .slider::before {
+  transform: translateX(18px);
+}
+
+/* 卡片 */
+.hero-card,
+.card {
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-card);
+  padding: 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  box-shadow: 0 2px 8px rgba(15, 23, 42, 0.035);
+}
+
+.hero-card {
+  background: linear-gradient(180deg, #ffffff 0%, #f8fbff 100%);
+}
+
+.page-action-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.primary-btn {
+  flex: 1;
+  height: 38px;
+  border: none;
+  border-radius: 10px;
+  background: linear-gradient(135deg, var(--brand-start), var(--brand-end));
+  color: #ffffff;
+  font-size: 13.5px;
+  font-weight: 600;
+  cursor: pointer;
+  box-shadow: 0 4px 14px rgba(37, 99, 235, 0.24);
+  transition: transform 0.14s ease, box-shadow 0.14s ease, opacity 0.14s ease;
+}
+
+.primary-btn:hover:not(:disabled) {
+  transform: translateY(-1px);
+  box-shadow: 0 6px 18px rgba(37, 99, 235, 0.32);
+}
+
+.primary-btn:active:not(:disabled) {
+  transform: translateY(0);
+}
+
+.primary-btn.is-restore {
+  background: linear-gradient(135deg, #475569, #1e293b);
+  box-shadow: 0 4px 12px rgba(30, 41, 59, 0.22);
+}
+
+.primary-btn:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+  box-shadow: none;
+}
+
+.segmented {
+  display: inline-flex;
+  background: #eef2f7;
+  border-radius: 10px;
+  padding: 3px;
+}
+
+.seg-btn {
+  border: none;
+  background: transparent;
+  color: #64748b;
+  font-size: 12px;
+  font-weight: 500;
+  padding: 6px 9px;
+  border-radius: 8px;
+  cursor: pointer;
+  transition: all 0.16s ease;
+}
+
+.seg-btn.active {
+  background: #ffffff;
+  color: var(--brand-end);
+  font-weight: 600;
+  box-shadow: 0 1px 3px rgba(15, 23, 42, 0.1);
+}
+
+.strategy-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.strategy-label {
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--text-sub);
+  white-space: nowrap;
+}
+
+.segmented--sm {
+  flex: 1;
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+}
+
+.segmented--sm .seg-btn {
+  padding: 4px 4px;
+  font-size: 11.5px;
+  text-align: center;
+}
+
+.hint-text {
+  font-size: 11.5px;
+  color: #b45309;
+  background: #fffbeb;
+  border: 1px solid #fde68a;
+  border-radius: 8px;
+  padding: 6px 10px;
+}
+
+/* 引擎与语言 */
+.field-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.field-label,
+.section-label {
+  font-size: 12px;
+  font-weight: 600;
+  color: #475569;
+  white-space: nowrap;
+}
+
+.select-input {
+  flex: 1;
+  min-width: 0;
+  height: 32px;
+  padding: 0 9px;
+  border: 1px solid #dce3ee;
+  border-radius: 9px;
+  background: #f8fafc;
+  color: var(--text-main);
+  font-size: 12.5px;
+  outline: none;
+  transition: border-color 0.15s ease, background 0.15s ease, box-shadow 0.15s ease;
+}
+
+.select-input:hover {
+  border-color: #cbd5e1;
+}
+
+.select-input:focus {
+  background: #ffffff;
+  border-color: var(--brand-end);
+  box-shadow: 0 0 0 3px rgba(37, 99, 235, 0.12);
+}
+
+.lang-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.swap-btn {
+  width: 32px;
+  height: 32px;
+  border: 1px solid #dce3ee;
+  border-radius: 9px;
+  background: #ffffff;
+  color: #475569;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  flex-shrink: 0;
+  transition: all 0.16s ease;
+}
+
+.swap-btn:hover {
+  background: #eff6ff;
+  border-color: #bfdbfe;
+  color: var(--brand-end);
+}
+
+.pill-btn {
+  border: 1px solid #dce3ee;
+  background: #ffffff;
+  color: #334155;
+  font-size: 11.5px;
+  font-weight: 600;
+  padding: 5px 10px;
+  border-radius: 8px;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: all 0.15s ease;
+}
+
+.pill-btn:hover {
+  background: #eff6ff;
+  border-color: #bfdbfe;
+  color: var(--brand-end);
+}
+
+.pill-btn--primary {
+  border-color: transparent;
+  background: rgba(37, 99, 235, 0.1);
+  color: var(--brand-end);
+}
+
+.pill-btn--primary:hover {
+  background: var(--brand-end);
+  color: #ffffff;
+}
+
+/* 站点规则 */
+.site-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.domain-pill {
+  font-size: 11.5px;
+  font-weight: 500;
+  color: #0f766e;
+  background: #f0fdfa;
+  border: 1px solid #ccfbf1;
+  border-radius: 999px;
+  padding: 2px 9px;
+  max-width: 220px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.site-toggles {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.toggle-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  cursor: pointer;
+}
+
+.toggle-row-text {
+  font-size: 12.5px;
+  color: #334155;
+}
+
+.mini-switch {
+  position: relative;
+  display: inline-block;
+  width: 34px;
+  height: 18px;
+  flex-shrink: 0;
+}
+
+.mini-switch input {
+  opacity: 0;
+  width: 0;
+  height: 0;
+}
+
+.mini-slider {
+  position: absolute;
+  inset: 0;
+  background: #cbd5e1;
+  border-radius: 999px;
+  transition: background 0.18s ease;
+}
+
+.mini-slider::before {
+  content: '';
+  position: absolute;
+  width: 14px;
+  height: 14px;
+  left: 2px;
+  bottom: 2px;
+  background: #ffffff;
+  border-radius: 50%;
+  box-shadow: 0 1px 2px rgba(15, 23, 42, 0.18);
+  transition: transform 0.18s ease;
+}
+
+.mini-switch input:checked + .mini-slider {
+  background: #0f766e;
+}
+
+.mini-switch input:checked + .mini-slider--danger {
+  background: #dc2626;
+}
+
+.mini-switch input:checked + .mini-slider::before {
+  transform: translateX(16px);
+}
+
+.mini-switch input:disabled + .mini-slider {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+/* 快捷查词 */
+.quick-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+
+.text-btn {
+  border: none;
+  background: transparent;
+  color: var(--brand-end);
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+  padding: 2px 4px;
+}
+
+.text-btn:hover {
+  text-decoration: underline;
+}
+
+.quick-textarea {
+  width: 100%;
+  resize: none;
+  border: 1px solid #dce3ee;
+  border-radius: 10px;
+  padding: 8px 10px;
+  font-family: inherit;
+  font-size: 12.5px;
+  color: var(--text-main);
+  background: #f8fafc;
+  outline: none;
+  transition: all 0.15s ease;
+}
+
+.quick-textarea:focus {
+  background: #ffffff;
+  border-color: var(--brand-end);
+  box-shadow: 0 0 0 3px rgba(37, 99, 235, 0.12);
+}
+
+.quick-result {
+  background: #f8fafc;
+  border: 1px solid #e2e8f0;
+  border-radius: 10px;
+  padding: 9px 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.quick-result.is-error {
+  background: #fef2f2;
+  border-color: #fecaca;
+  color: #991b1b;
+}
+
+.quick-result-text {
+  font-size: 12.5px;
+  line-height: 1.55;
+  word-break: break-word;
+  white-space: pre-wrap;
+  max-height: 96px;
+  overflow-y: auto;
+}
+
+.quick-result-footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding-top: 4px;
+  border-top: 1px solid rgba(226, 232, 240, 0.7);
+}
+
+.quick-meta {
+  font-size: 11px;
+  color: var(--text-sub);
+}
+
+/* ==================== 皮肤主题 1：赛博科技 (cyber) ==================== */
+body[data-theme='cyber'] {
+  --brand-start: #06b6d4;
+  --brand-end: #2563eb;
+  --surface: rgba(12, 26, 48, 0.88);
+  --bg: #07101f;
+  --border: rgba(56, 189, 248, 0.32);
+  --text-main: #e6f6ff;
+  --text-sub: #7dd3fc;
+  background: radial-gradient(circle at 15% 0%, #0f294a 0%, #07101f 58%, #040914 100%);
+}
+
+body[data-theme='cyber'] .brand-badge {
+  background: linear-gradient(135deg, #0891b2, #1d4ed8);
+  border: 1px solid rgba(103, 232, 249, 0.65);
+  box-shadow: 0 0 16px rgba(34, 211, 238, 0.45);
+}
+
+body[data-theme='cyber'] .hero-card,
+body[data-theme='cyber'] .card {
+  background: rgba(11, 24, 44, 0.86);
+  border-color: rgba(56, 189, 248, 0.3);
+  box-shadow:
+    0 0 20px rgba(14, 165, 233, 0.12),
+    inset 0 1px 0 rgba(125, 211, 252, 0.16);
+}
+
+body[data-theme='cyber'] .primary-btn {
+  background: linear-gradient(135deg, #0ea5e9, #2563eb);
+  border: 1px solid rgba(125, 211, 252, 0.7);
+  box-shadow:
+    0 0 18px rgba(56, 189, 248, 0.4),
+    inset 0 1px 0 rgba(255, 255, 255, 0.35);
+}
+
+body[data-theme='cyber'] .primary-btn.is-restore {
+  background: linear-gradient(135deg, #0e7490, #1e40af);
+}
+
+body[data-theme='cyber'] .icon-btn,
+body[data-theme='cyber'] .swap-btn,
+body[data-theme='cyber'] .pill-btn {
+  background: rgba(15, 34, 62, 0.9);
+  border-color: rgba(56, 189, 248, 0.35);
+  color: #bae6fd;
+}
+
+body[data-theme='cyber'] .icon-btn:hover,
+body[data-theme='cyber'] .swap-btn:hover,
+body[data-theme='cyber'] .pill-btn:hover {
+  background: rgba(14, 165, 233, 0.22);
+  border-color: #38bdf8;
+  color: #ffffff;
+  box-shadow: 0 0 12px rgba(56, 189, 248, 0.3);
+}
+
+body[data-theme='cyber'] .pill-btn--primary {
+  background: linear-gradient(135deg, #0284c7, #2563eb);
+  border-color: rgba(125, 211, 252, 0.6);
+  color: #ffffff;
+}
+
+body[data-theme='cyber'] .segmented {
+  background: rgba(6, 16, 32, 0.88);
+  border: 1px solid rgba(56, 189, 248, 0.22);
+}
+
+body[data-theme='cyber'] .seg-btn {
+  color: #93c5fd;
+}
+
+body[data-theme='cyber'] .seg-btn.active {
+  background: rgba(14, 165, 233, 0.25);
+  color: #e0f7ff;
+  border: 1px solid rgba(56, 189, 248, 0.65);
+  box-shadow: 0 0 10px rgba(56, 189, 248, 0.28);
+}
+
+body[data-theme='cyber'] .select-input,
+body[data-theme='cyber'] .quick-textarea,
+body[data-theme='cyber'] .quick-result {
+  background: rgba(6, 15, 30, 0.9);
+  border-color: rgba(56, 189, 248, 0.3);
+  color: #e6f6ff;
+}
+
+body[data-theme='cyber'] .field-label,
+body[data-theme='cyber'] .section-label,
+body[data-theme='cyber'] .toggle-row-text {
+  color: #cbd5e1;
+}
+
+body[data-theme='cyber'] .domain-pill {
+  background: rgba(16, 185, 129, 0.14);
+  border-color: rgba(52, 211, 153, 0.45);
+  color: #6ee7b7;
+}
+
+body[data-theme='cyber'] .slider,
+body[data-theme='cyber'] .mini-slider {
+  background: #1e293b;
+  border: 1px solid rgba(148, 163, 184, 0.3);
+}
+
+body[data-theme='cyber'] .mini-switch input:checked + .mini-slider {
+  background: linear-gradient(135deg, #06b6d4, #38bdf8);
+  box-shadow: 0 0 10px rgba(56, 189, 248, 0.45);
+}
+
+body[data-theme='cyber'] .text-btn {
+  color: #38bdf8;
+}
+
+/* ==================== 皮肤主题 2：柔和治愈 (healing) ==================== */
+body[data-theme='healing'] {
+  --brand-start: #8fa8c8;
+  --brand-end: #7ba089;
+  --surface: rgba(255, 255, 255, 0.9);
+  --bg: #f6f4ef;
+  --border: #e7e4dc;
+  --text-main: #3d4451;
+  --text-sub: #7d8694;
+  background: linear-gradient(160deg, #faf7f2 0%, #eef5f0 100%);
+}
+
+body[data-theme='healing'] .brand-badge {
+  background: linear-gradient(135deg, #a5b4cf, #86ad9a);
+  box-shadow: 0 4px 12px rgba(134, 173, 154, 0.28);
+}
+
+body[data-theme='healing'] .hero-card,
+body[data-theme='healing'] .card {
+  background: rgba(255, 255, 255, 0.88);
+  border-color: #ebe8e0;
+  box-shadow: 0 4px 16px rgba(100, 116, 139, 0.06);
+}
+
+body[data-theme='healing'] .primary-btn {
+  background: linear-gradient(135deg, #95accb, #8199bc);
+  box-shadow: 0 4px 14px rgba(129, 153, 188, 0.28);
+}
+
+body[data-theme='healing'] .primary-btn.is-restore {
+  background: linear-gradient(135deg, #8aa0be, #758aa8);
+}
+
+body[data-theme='healing'] .segmented {
+  background: #f2f1ec;
+}
+
+body[data-theme='healing'] .seg-btn.active {
+  background: #dce8e0;
+  color: #3f6650;
+  box-shadow: none;
+}
+
+body[data-theme='healing'] .pill-btn,
+body[data-theme='healing'] .swap-btn {
+  background: #eceaf5;
+  border-color: #e0dced;
+  color: #5d5678;
+}
+
+body[data-theme='healing'] .pill-btn--primary {
+  background: #95accb;
+  border-color: transparent;
+  color: #ffffff;
+}
+
+body[data-theme='healing'] .domain-pill {
+  background: #e4f0e8;
+  border-color: #cfe4d6;
+  color: #49755a;
+}
+
+body[data-theme='healing'] .switch input:checked + .slider,
+body[data-theme='healing'] .mini-switch input:checked + .mini-slider {
+  background: #7ba089;
+}
+
+/* ==================== 皮肤主题 3：粉嫩草莓 (strawberry) ==================== */
+body[data-theme='strawberry'] {
+  --brand-start: #ff7ba9;
+  --brand-end: #ff5c93;
+  --surface: rgba(255, 255, 255, 0.94);
+  --bg: #fff1f5;
+  --border: #ffd2e2;
+  --text-main: #5c2b3d;
+  --text-sub: #a0667b;
+  background: linear-gradient(160deg, #fff5f8 0%, #ffe3ee 100%);
+}
+
+body[data-theme='strawberry'] .brand-badge {
+  background: linear-gradient(180deg, #ff99bc 0%, #ff6398 100%);
+  box-shadow:
+    0 4px 12px rgba(255, 99, 152, 0.34),
+    inset 0 2px 2px rgba(255, 255, 255, 0.5);
+}
+
+body[data-theme='strawberry'] .hero-card,
+body[data-theme='strawberry'] .card {
+  background: rgba(255, 255, 255, 0.94);
+  border: 1.5px solid #ffd4e3;
+  box-shadow: 0 5px 16px rgba(244, 114, 160, 0.11);
+}
+
+body[data-theme='strawberry'] .primary-btn {
+  background: linear-gradient(180deg, #ff91b7 0%, #ff5c93 100%);
+  border: 1px solid #ff7aa8;
+  box-shadow:
+    0 5px 14px rgba(255, 92, 147, 0.32),
+    inset 0 2px 3px rgba(255, 255, 255, 0.55);
+}
+
+body[data-theme='strawberry'] .primary-btn.is-restore {
+  background: linear-gradient(180deg, #ff85ae 0%, #f25287 100%);
+}
+
+body[data-theme='strawberry'] .icon-btn,
+body[data-theme='strawberry'] .swap-btn,
+body[data-theme='strawberry'] .pill-btn {
+  background: #fff0f5;
+  border-color: #ffc5da;
+  color: #b5426b;
+}
+
+body[data-theme='strawberry'] .icon-btn:hover,
+body[data-theme='strawberry'] .swap-btn:hover,
+body[data-theme='strawberry'] .pill-btn:hover {
+  background: #ffe0ec;
+  border-color: #ff99bc;
+  color: #9e2d57;
+}
+
+body[data-theme='strawberry'] .pill-btn--primary {
+  background: linear-gradient(180deg, #ff8cb4 0%, #ff5c93 100%);
+  border-color: transparent;
+  color: #ffffff;
+}
+
+body[data-theme='strawberry'] .segmented {
+  background: #fff4f7;
+  border: 1px solid #ffd6e4;
+}
+
+body[data-theme='strawberry'] .seg-btn {
+  color: #9c6076;
+}
+
+body[data-theme='strawberry'] .seg-btn.active {
+  background: #ffdbe8;
+  color: #b0305e;
+  box-shadow: 0 1px 4px rgba(255, 92, 147, 0.2);
+}
+
+body[data-theme='strawberry'] .select-input,
+body[data-theme='strawberry'] .quick-textarea,
+body[data-theme='strawberry'] .quick-result {
+  background: #fffbfd;
+  border-color: #f8cadb;
+  color: #5c2b3d;
+}
+
+body[data-theme='strawberry'] .domain-pill {
+  background: #fff0f5;
+  border-color: #ffc8dc;
+  color: #b5426b;
+}
+
+body[data-theme='strawberry'] .switch input:checked + .slider,
+body[data-theme='strawberry'] .mini-switch input:checked + .mini-slider {
+  background: linear-gradient(135deg, #ff85ae, #ff5c93);
+}
+
+body[data-theme='strawberry'] .text-btn {
+  color: #d63c73;
+}
+
+/* ==================== 皮肤主题 4：奶油卡通 (cream) ==================== */
+body[data-theme='cream'] {
+  --brand-start: #5cb0ff;
+  --brand-end: #3b8be8;
+  --surface: #fffef9;
+  --bg: #fff9e3;
+  --border: #f0e1b8;
+  --text-main: #4a3828;
+  --text-sub: #8c765c;
+  background: linear-gradient(160deg, #fffdf0 0%, #fff3cf 100%);
+}
+
+body[data-theme='cream'] .brand-badge {
+  background: linear-gradient(180deg, #74beff 0%, #4496eb 100%);
+  border: 2px solid #ffd970;
+  box-shadow: 0 3px 0 #d9a734, 0 5px 12px rgba(68, 150, 235, 0.25);
+}
+
+body[data-theme='cream'] .hero-card,
+body[data-theme='cream'] .card {
+  background: #fffef9;
+  border: 1.5px solid #efe0b9;
+  box-shadow: 0 4px 12px rgba(176, 138, 62, 0.1);
+}
+
+body[data-theme='cream'] .primary-btn {
+  background: linear-gradient(180deg, #6dbaff 0%, #3d92eb 100%);
+  border: 1px solid #3583d8;
+  box-shadow:
+    0 3px 0 #2b72c2,
+    0 6px 14px rgba(61, 146, 235, 0.28),
+    inset 0 2px 2px rgba(255, 255, 255, 0.45);
+}
+
+body[data-theme='cream'] .primary-btn.is-restore {
+  background: linear-gradient(180deg, #66b2ff 0%, #3787df 100%);
+}
+
+body[data-theme='cream'] .icon-btn,
+body[data-theme='cream'] .swap-btn {
+  background: #fff9e6;
+  border-color: #ebd69e;
+  color: #6b5235;
+}
+
+body[data-theme='cream'] .pill-btn,
+body[data-theme='cream'] .pill-btn--primary {
+  background: linear-gradient(180deg, #ffe285 0%, #f7c74a 100%);
+  border: 1px solid #e5b12d;
+  color: #5c4212;
+  box-shadow: 0 2px 0 #d69c18;
+}
+
+body[data-theme='cream'] .pill-btn:hover,
+body[data-theme='cream'] .pill-btn--primary:hover {
+  background: linear-gradient(180deg, #ffe89e 0%, #fad05e 100%);
+  color: #4a340b;
+}
+
+body[data-theme='cream'] .segmented {
+  background: #fbf4dd;
+  border: 1px solid #efe0b8;
+}
+
+body[data-theme='cream'] .seg-btn {
+  color: #7c664c;
+}
+
+body[data-theme='cream'] .seg-btn.active {
+  background: linear-gradient(180deg, #74beff 0%, #4b9df0 100%);
+  color: #ffffff;
+  box-shadow: 0 2px 6px rgba(75, 157, 240, 0.3);
+}
+
+body[data-theme='cream'] .select-input,
+body[data-theme='cream'] .quick-textarea,
+body[data-theme='cream'] .quick-result {
+  background: #fffdf5;
+  border-color: #ebdcb5;
+  color: #4a3828;
+}
+
+body[data-theme='cream'] .domain-pill {
+  background: #e7f8ef;
+  border-color: #b7ebd0;
+  color: #267d52;
+}
+
+body[data-theme='cream'] .switch input:checked + .slider,
+body[data-theme='cream'] .mini-switch input:checked + .mini-slider {
+  background: #43b57c;
+}
+
+body[data-theme='cream'] .text-btn {
+  color: #2f7ed8;
+}
