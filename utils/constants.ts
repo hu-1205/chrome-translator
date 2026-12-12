@@ -43,7 +43,7 @@ export const ENGINE_OPTIONS: EngineOption[] = [
   {
     id: 'openai-compatible',
     label: 'OpenAI 兼容接口（BYOK）',
-    description: '支持 OpenAI、DeepSeek、OpenRouter、硅基流动、本地 Ollama 等标准 Chat Completions API。',
+    description: '支持 OpenAI、DeepSeek、OpenRouter、本地 Ollama 等标准 Chat Completions API。',
     requiresApiKey: true,
   },
   {
@@ -81,7 +81,7 @@ export interface ThemeOption {
   id: UiTheme;
   label: string;
   description: string;
-  /** 皮肤权益等级：免费 / 限免 / VIP 专属 */
+  /** 皮肤权益等级：免费 / 限免 / VIP 专属（当前未在界面展示，预留给后续会员校验） */
   tier: 'free' | 'limited-free' | 'vip';
   /** 用于 Options 皮肤画廊的迷你色卡预览 */
   swatches: [string, string, string];

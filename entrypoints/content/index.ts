@@ -230,16 +230,27 @@ export default defineContentScript({
       }
 
       if (message.type === 'TOGGLE_PAGE_TRANSLATE') {
-        void pageTranslator.toggle(message.payload?.displayMode).then(() => {
-          sendResponse({ ok: true, isTranslated: pageTranslator.getIsTranslated() });
-        });
+        void pageTranslator
+          .toggle(message.payload?.displayMode)
+          .then(() => {
+            sendResponse({ ok: true, isTranslated: pageTranslator.getIsTranslated() });
+          })
+          .catch(() => {
+            // 出错也要回包，否则 Popup 一侧会一直等到消息通道超时
+            sendResponse({ ok: false, isTranslated: pageTranslator.getIsTranslated() });
+          });
         return true;
       }
 
       if (message.type === 'RESTORE_PAGE_TRANSLATE') {
-        void pageTranslator.restore().then(() => {
-          sendResponse({ ok: true, isTranslated: false });
-        });
+        void pageTranslator
+          .restore()
+          .then(() => {
+            sendResponse({ ok: true, isTranslated: false });
+          })
+          .catch(() => {
+            sendResponse({ ok: false, isTranslated: pageTranslator.getIsTranslated() });
+          });
         return true;
       }
 
@@ -252,6 +263,9 @@ export default defineContentScript({
           )
           .then(() => {
             sendResponse({ ok: true });
+          })
+          .catch(() => {
+            sendResponse({ ok: false });
           });
         return true;
       }
@@ -273,7 +287,8 @@ export default defineContentScript({
 
         if (siteDisabled) {
           selectionUI?.hide();
-          if (pageTranslator.getIsTranslated()) {
+          // 未开启整页翻译时也可能有悬停单段译文，站点被禁用后一并清理
+          if (pageTranslator.getIsTranslated() || pageTranslator.hasAnyTranslations()) {
             void pageTranslator.restore();
           }
           return;
@@ -283,13 +298,12 @@ export default defineContentScript({
           selectionUI?.hide();
         }
 
-        if (pageTranslator.getIsTranslated()) {
-          void pageTranslator.applyVisualSettings(
-            next.pageTranslate.displayMode,
-            next.pageTranslate.stylePreset,
-            next.pageTranslate.fontSizeScale,
-          );
-        }
+        // 展示模式 / 样式变更同步到已挂载的译文（含未开启整页翻译时的悬停单段译文）
+        void pageTranslator.applyVisualSettings(
+          next.pageTranslate.displayMode,
+          next.pageTranslate.stylePreset,
+          next.pageTranslate.fontSizeScale,
+        );
       });
     };
 

@@ -102,19 +102,11 @@ const ZH_CN = {
   // Options 1.5 外观与皮肤
   appearanceTitle: '主题皮肤',
   appearanceDesc: '切换后实时同步至 Popup 弹窗、设置页与网页划词翻译卡片，无需刷新页面',
-  vipTag: 'VIP 皮肤权益',
-  vipThemesTitle: '柔和治愈 · 粉嫩草莓 · 奶油卡通',
-  vipThemesDesc:
-    '以上 3 款风格皮肤已归类为 VIP 权益，松青极简与赛博科技归为免费 / 限免（当前阶段所有皮肤均可直接点击体验，后续接入会员校验后自动按等级控制）。',
-  tierFree: '免费',
-  tierLimited: '限免',
-  tierVip: 'VIP',
 
   // Options 2. 翻译引擎
   securityNote:
     '安全边界：API Key 仅保存在本机 chrome.storage.local，绝不上传至同步存储或暴露给网页脚本；所有请求均由后台 Service Worker 统一代理。',
   presetTitle: '一键省钱预设：',
-  presetSiliconFlow: '硅基流动（免费 7B）',
   presetDeepSeek: 'DeepSeek-V3（缓存 1 折）',
   presetOpenAIMini: 'OpenAI Mini',
   presetOllama: '本地 Ollama（0 元）',
@@ -128,7 +120,7 @@ const ZH_CN = {
   fieldApiKeyDesc: '仅保存在当前浏览器本地存储，配置导出时自动脱敏剔除',
   fieldBaseUrlLabel: '接口地址 (Base URL)',
   fieldBaseUrlDescOpenAI:
-    '支持 OpenAI、DeepSeek (https://api.deepseek.com/v1)、OpenRouter、硅基流动或本地 Ollama (http://localhost:11434/v1)',
+    '支持 OpenAI、DeepSeek (https://api.deepseek.com/v1)、OpenRouter 或本地 Ollama (http://localhost:11434/v1)',
   fieldBaseUrlDescBaidu:
     '默认 https://fanyi-api.baidu.com/api/trans/vip/translate（如测试遇跨域提示，点击下方「授权该接口域名权限」即可）',
   fieldModelLabel: '模型名称 (Model)',
@@ -137,6 +129,8 @@ const ZH_CN = {
   fieldConcurrencyDesc: '整页翻译时同时发出的最大请求批次，百度免费版建议保持 1，大模型建议 2~4',
   fieldPromptLabel: '自定义系统提示词 (System Prompt)',
   fieldPromptDesc: '保持提示词固定可最大化触发 DeepSeek / OpenAI 的服务端 Prompt 缓存折扣',
+  fieldDisableThinkingLabel: '关闭模型思考模式（推荐，省 Token 且提速）',
+  fieldDisableThinkingDesc: '自动适配 Qwen3 / 百炼 / Ollama / Gemini 等关思考参数；遇不支持该参数的中转接口会自动回退重试',
   btnTestEngine: '连通性测试',
   btnGrantOrigin: '授权该接口域名权限',
   testingConn: '正在测试连通性...',
@@ -178,6 +172,7 @@ const ZH_CN = {
   vocabClearAll: '清空生词本',
   vocabEmpty: '还没有收藏生词，划词翻译时点击卡片底部的「☆ 收藏」即可添加。',
   vocabCleared: '生词本已清空',
+  confirmClearVocab: '确定清空生词本吗？共 {count} 条，清空后无法恢复。',
   vocabExported: '已导出生词本 CSV（{count} 条）',
   vocabSourceLink: '来源网页',
   btnFavorite: '☆ 收藏',
@@ -260,6 +255,10 @@ const ZH_CN = {
   pillModeViewport: '视口按需',
   pillRunning: '小胡翻译 · {mode}中 ({done}/{total})',
   pillDone: '小胡翻译 · 已译 {done} 段',
+  pageTranslateFailedPrefix: '[翻译失败]',
+  pageTranslateFailedFallback: '翻译失败',
+  menuTranslateSelection: '翻译选中文本',
+  menuTogglePage: '整页双语翻译 / 还原',
 } as const;
 
 export type I18nKey = keyof typeof ZH_CN;
@@ -362,19 +361,11 @@ const EN: Record<I18nKey, string> = {
   // Options 1.5 Appearance
   appearanceTitle: 'UI Themes',
   appearanceDesc: 'Syncs instantly across Popup, Settings, and Selection Card without reloading pages',
-  vipTag: 'VIP Themes',
-  vipThemesTitle: 'Healing · Strawberry · Cream Cartoon',
-  vipThemesDesc:
-    'These 3 stylized themes are tagged as VIP tier while Pine Minimal and Cyber Tech are Free / Limited-Free (all themes are unlocked for preview during development).',
-  tierFree: 'Free',
-  tierLimited: 'Limited',
-  tierVip: 'VIP',
 
   // Options 2. Engines
   securityNote:
     'Security Boundary: API keys are stored strictly in local chrome.storage.local and never exposed to web pages. All requests are proxied by the background Service Worker.',
   presetTitle: 'Cost-Saving Presets:',
-  presetSiliconFlow: 'SiliconFlow (Free 7B)',
   presetDeepSeek: 'DeepSeek-V3 (90% Cache)',
   presetOpenAIMini: 'OpenAI Mini',
   presetOllama: 'Local Ollama (Free)',
@@ -388,7 +379,7 @@ const EN: Record<I18nKey, string> = {
   fieldApiKeyDesc: 'Stored only on this device and automatically stripped when exporting config',
   fieldBaseUrlLabel: 'Base URL',
   fieldBaseUrlDescOpenAI:
-    'Supports OpenAI, DeepSeek (https://api.deepseek.com/v1), OpenRouter, SiliconFlow, or local Ollama (http://localhost:11434/v1)',
+    'Supports OpenAI, DeepSeek (https://api.deepseek.com/v1), OpenRouter, or local Ollama (http://localhost:11434/v1)',
   fieldBaseUrlDescBaidu:
     'Default: https://fanyi-api.baidu.com/api/trans/vip/translate (click "Grant Origin Permission" below if CORS is blocked)',
   fieldModelLabel: 'Model Name',
@@ -397,6 +388,8 @@ const EN: Record<I18nKey, string> = {
   fieldConcurrencyDesc: 'Concurrent batch requests for page translation. Keep 1 for Baidu free tier, 2-4 for LLMs',
   fieldPromptLabel: 'Custom System Prompt',
   fieldPromptDesc: 'Keeping this prompt fixed maximizes server-side Prefix Prompt Cache discounts',
+  fieldDisableThinkingLabel: 'Disable Model Thinking / Reasoning (Recommended)',
+  fieldDisableThinkingDesc: 'Sends provider-specific no-thinking params (Qwen3 / DashScope / Ollama / Gemini) to cut latency & token cost; auto-retries if rejected by relays',
   btnTestEngine: 'Test Connection',
   btnGrantOrigin: 'Grant Origin Permission',
   testingConn: 'Testing connection...',
@@ -438,6 +431,7 @@ const EN: Record<I18nKey, string> = {
   vocabClearAll: 'Clear All',
   vocabEmpty: 'No saved words yet. Click "☆ Save" on a selection translation card to collect them.',
   vocabCleared: 'Vocabulary cleared',
+  confirmClearVocab: 'Clear all {count} saved vocabulary entries? This cannot be undone.',
   vocabExported: 'Exported {count} entries to CSV',
   vocabSourceLink: 'Source page',
   btnFavorite: '☆ Save',
@@ -520,6 +514,10 @@ const EN: Record<I18nKey, string> = {
   pillModeViewport: 'Viewport',
   pillRunning: 'XiaoHu · {mode} ({done}/{total})',
   pillDone: 'XiaoHu · Translated {done} blocks',
+  pageTranslateFailedPrefix: '[Translation Failed]',
+  pageTranslateFailedFallback: 'Translation failed',
+  menuTranslateSelection: 'Translate selected text',
+  menuTogglePage: 'Translate / Restore page',
 };
 
 const DICT: Record<UiLanguage, Record<I18nKey, string>> = {
@@ -562,7 +560,7 @@ const ENGINE_LABELS_EN: Record<EngineId, { label: string; description: string }>
   },
   'openai-compatible': {
     label: 'OpenAI-Compatible (BYOK)',
-    description: 'Works with OpenAI, DeepSeek, OpenRouter, SiliconFlow, local Ollama, etc.',
+    description: 'Works with OpenAI, DeepSeek, OpenRouter, local Ollama, etc.',
   },
   baidu: {
     label: 'Baidu Translate API',

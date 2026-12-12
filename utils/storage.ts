@@ -98,6 +98,7 @@ export const DEFAULT_ENGINE_CONFIGS: EngineConfigMap = {
     model: 'gpt-4o-mini',
     maxConcurrency: 3,
     systemPrompt: DEFAULT_SYSTEM_PROMPT,
+    disableThinking: true,
   },
   baidu: {
     appId: '',
@@ -170,6 +171,11 @@ export const DEFAULT_SESSION_STORAGE: SessionStorageSchema = {
 };
 
 /**
+ * 合并与克隆时一律忽略的键：导入的 JSON 可借这些键篡改合并结果的原型
+ */
+const UNSAFE_OBJECT_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
+
+/**
  * 递归深合并（以默认值作为结构基准，数组采用覆盖策略以保留用户删除行为）
  */
 export function deepMerge<T>(defaults: T, override: unknown): T {
@@ -183,9 +189,13 @@ export function deepMerge<T>(defaults: T, override: unknown): T {
     const result: Record<string, unknown> = {};
     const defaultObj = defaults as Record<string, unknown>;
     const overrideObj = override as Record<string, unknown>;
-    const keys = new Set([...Object.keys(defaultObj), ...Object.keys(overrideObj)]);
+    const keys = new Set(
+      [...Object.keys(defaultObj), ...Object.keys(overrideObj)].filter(
+        (key) => !UNSAFE_OBJECT_KEYS.has(key),
+      ),
+    );
     for (const key of keys) {
-      if (key in defaultObj) {
+      if (Object.prototype.hasOwnProperty.call(defaultObj, key)) {
         result[key] = deepMerge(defaultObj[key], overrideObj[key]);
       } else {
         result[key] = cloneValue(overrideObj[key]);
@@ -207,6 +217,7 @@ function cloneValue<T>(value: T): T {
   if (isPlainObject(value)) {
     const out: Record<string, unknown> = {};
     for (const [k, v] of Object.entries(value)) {
+      if (UNSAFE_OBJECT_KEYS.has(k)) continue;
       out[k] = cloneValue(v);
     }
     return out as T;
@@ -239,14 +250,27 @@ export async function getSyncSettings(): Promise<SyncStorageSchema> {
   return migrateSyncSettings(raw);
 }
 
+/** 串行化 sync 写队列：setSyncSettings 是全量读-改-写，并发写会互相覆盖 */
+let syncWriteChain: Promise<unknown> = Promise.resolve();
+function runSyncSerialized<T>(task: () => Promise<T>): Promise<T> {
+  const next = syncWriteChain.then(task, task);
+  syncWriteChain = next.then(
+    () => undefined,
+    () => undefined,
+  );
+  return next;
+}
+
 export async function setSyncSettings(
   patch: DeepPartial<SyncStorageSchema>,
 ): Promise<SyncStorageSchema> {
-  const current = await getSyncSettings();
-  const next = deepMerge(current, patch);
-  next.schemaVersion = CURRENT_SCHEMA_VERSION;
-  await chrome.storage.sync.set(next);
-  return next;
+  return runSyncSerialized(async () => {
+    const current = await getSyncSettings();
+    const next = deepMerge(current, patch);
+    next.schemaVersion = CURRENT_SCHEMA_VERSION;
+    await chrome.storage.sync.set(next);
+    return next;
+  });
 }
 
 // ==================== Local Storage 读写（含敏感配置） ====================
@@ -261,13 +285,29 @@ export async function getEngineConfig(engineId: EngineId): Promise<EngineConfig>
   return configs[engineId];
 }
 
+/**
+ * 串行化本地配置写队列：setEngineConfigs 与 setCacheSettings 都是整表读-改-写，
+ * 并发写（如设置页防抖保存与导入配置同时发生）会互相覆盖
+ */
+let localConfigWriteChain: Promise<unknown> = Promise.resolve();
+function runLocalConfigSerialized<T>(task: () => Promise<T>): Promise<T> {
+  const next = localConfigWriteChain.then(task, task);
+  localConfigWriteChain = next.then(
+    () => undefined,
+    () => undefined,
+  );
+  return next;
+}
+
 export async function setEngineConfigs(
   patch: Partial<Record<EngineId, Partial<EngineConfig>>>,
 ): Promise<EngineConfigMap> {
-  const current = await getEngineConfigs();
-  const next = deepMerge(current, patch);
-  await chrome.storage.local.set({ engineConfigs: next });
-  return next;
+  return runLocalConfigSerialized(async () => {
+    const current = await getEngineConfigs();
+    const next = deepMerge(current, patch);
+    await chrome.storage.local.set({ engineConfigs: next });
+    return next;
+  });
 }
 
 export async function getCacheSettings(): Promise<CacheSettings> {
@@ -278,10 +318,12 @@ export async function getCacheSettings(): Promise<CacheSettings> {
 export async function setCacheSettings(
   patch: Partial<CacheSettings>,
 ): Promise<CacheSettings> {
-  const current = await getCacheSettings();
-  const next = deepMerge(current, patch);
-  await chrome.storage.local.set({ cacheSettings: next });
-  return next;
+  return runLocalConfigSerialized(async () => {
+    const current = await getCacheSettings();
+    const next = deepMerge(current, patch);
+    await chrome.storage.local.set({ cacheSettings: next });
+    return next;
+  });
 }
 
 export async function getGlossary(): Promise<GlossaryEntry[]> {
@@ -308,6 +350,14 @@ function runVocabSerialized<T>(task: () => Promise<T>): Promise<T> {
 export async function getVocabulary(): Promise<VocabularyEntry[]> {
   const raw = await chrome.storage.local.get('vocabulary');
   return Array.isArray(raw.vocabulary) ? (raw.vocabulary as VocabularyEntry[]) : [];
+}
+
+/** 判断某原文是否已在生词本中（与 addVocabularyEntry 使用相同的忽略大小写去重规则） */
+export async function hasVocabularyEntry(source: string): Promise<boolean> {
+  const normSource = source.trim().toLowerCase();
+  if (!normSource) return false;
+  const list = await getVocabulary();
+  return list.some((item) => item.source.trim().toLowerCase() === normSource);
 }
 
 export async function addVocabularyEntry(
@@ -406,6 +456,18 @@ function runCacheSerialized<T>(task: () => Promise<T>): Promise<T> {
 
 const LRU_TOUCH_INTERVAL_MS = 5 * 60 * 1000;
 
+/**
+ * 翻译缓存的序列化字节上限：chrome.storage.local 总配额仅 10 MB，
+ * 需为引擎配置、生词本等其余数据留出空间，避免缓存写满配额拖垮所有本地写入
+ */
+const MAX_TRANSLATION_CACHE_BYTES = 4 * 1024 * 1024;
+
+const utf8Encoder = new TextEncoder();
+
+function utf8ByteLength(text: string): number {
+  return utf8Encoder.encode(text).length;
+}
+
 async function getRawTranslationCache(): Promise<TranslationCacheMap> {
   const raw = await chrome.storage.local.get('translationCache');
   if (isPlainObject(raw.translationCache)) {
@@ -451,6 +513,57 @@ export async function getCachedTranslation(
     });
   }
   return entry.text;
+}
+
+/**
+ * 批量查缓存：只读一次设置与整张缓存表，供整页翻译的批量入口使用，
+ * 避免逐条查询时每条都整表读取。返回 Map 的键为原文，值为译文。
+ */
+export async function getCachedTranslationsBatch(
+  engineId: EngineId,
+  targetLang: LanguageCode,
+  texts: string[],
+  contextFingerprint = '',
+): Promise<Map<string, string>> {
+  const result = new Map<string, string>();
+  if (texts.length === 0) return result;
+
+  const settings = await getCacheSettings();
+  if (!settings.enabled) return result;
+
+  const cache = await getRawTranslationCache();
+
+  const now = Date.now();
+  const ttlMs = Math.max(1, settings.ttlDays) * 24 * 60 * 60 * 1000;
+  const keysToTouch: string[] = [];
+
+  for (const text of texts) {
+    const key = buildCacheKey(engineId, targetLang, text, contextFingerprint);
+    const entry = cache[key];
+    // 过期条目按未命中处理，由后续写入统一清理
+    if (!entry || now - entry.createdAt > ttlMs) continue;
+
+    result.set(text, entry.text);
+    if (now - entry.lastAccessedAt > LRU_TOUCH_INTERVAL_MS) {
+      keysToTouch.push(key);
+    }
+  }
+
+  // 距上次访问超过 5 分钟的命中条目合并为一次写入，刷新 LRU 时间戳
+  if (keysToTouch.length > 0) {
+    void runCacheSerialized(async () => {
+      const latest = await getRawTranslationCache();
+      for (const key of keysToTouch) {
+        const target = latest[key];
+        if (target) {
+          target.lastAccessedAt = now;
+        }
+      }
+      await chrome.storage.local.set({ translationCache: latest });
+    });
+  }
+
+  return result;
 }
 
 export async function setCachedTranslation(
@@ -508,19 +621,35 @@ export async function setCachedTranslationsBatch(
       cache[key] = newEntry;
     }
 
+    // 统计整表序列化字节数：每条按「键 + 值 + 引号 / 冒号 / 逗号」的独立 JSON 片段估算，
+    // 总和近似整表序列化后的 UTF-8 字节数
     const keys = Object.keys(cache);
-    if (keys.length > maxEntries) {
-      const sorted = keys.sort((a, b) => {
+    const entryBytes = new Map<string, number>();
+    let totalBytes = 0;
+    for (const key of keys) {
+      const entry = cache[key];
+      const bytes = entry
+        ? utf8ByteLength(key) + utf8ByteLength(JSON.stringify(entry)) + 4
+        : 0;
+      entryBytes.set(key, bytes);
+      totalBytes += bytes;
+    }
+
+    // 条数与字节双上限淘汰：超出任一上限时，从最久未访问的条目开始移除
+    // （本次新写入的条目访问时间最新，最后才会被淘汰）
+    const overflowCount = keys.length - maxEntries;
+    if (overflowCount > 0 || totalBytes > MAX_TRANSLATION_CACHE_BYTES) {
+      const lruOrdered = keys.slice().sort((a, b) => {
         const aTime = cache[a]?.lastAccessedAt ?? 0;
         const bTime = cache[b]?.lastAccessedAt ?? 0;
         return aTime - bTime;
       });
-      const removeCount = keys.length - maxEntries;
-      for (let i = 0; i < removeCount; i++) {
-        const removeKey = sorted[i];
-        if (removeKey !== undefined) {
-          delete cache[removeKey];
-        }
+      let removed = 0;
+      for (const key of lruOrdered) {
+        if (removed >= overflowCount && totalBytes <= MAX_TRANSLATION_CACHE_BYTES) break;
+        delete cache[key];
+        removed += 1;
+        totalBytes -= entryBytes.get(key) ?? 0;
       }
     }
 

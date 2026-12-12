@@ -10,7 +10,14 @@ import type {
   TranslateRequestParams,
   TranslatorAdapter,
 } from '../types';
-import { TranslatorError, fetchWithTimeout } from './base';
+import {
+  TranslatorError,
+  assertAllowedEngineBaseUrl,
+  discardResponse,
+  fetchWithTimeout,
+  parseRetryAfterMs,
+  readResponseBody,
+} from './base';
 
 const BAIDU_DEFAULT_ENDPOINT = 'https://fanyi-api.baidu.com/api/trans/vip/translate';
 
@@ -140,6 +147,64 @@ export function md5Utf8(input: string): string {
   return hex;
 }
 
+/** 解析百度翻译请求地址，并在发起请求前校验地址白名单 */
+function resolveBaiduEndpoint(engineConfig: EngineConfig): string {
+  const endpoint = engineConfig.baseUrl.trim() || BAIDU_DEFAULT_ENDPOINT;
+  assertAllowedEngineBaseUrl(endpoint, 'baidu');
+  return endpoint;
+}
+
+/** 统一处理百度翻译的非 2xx 响应：HTTP 429 视为限流，交由后台冷却后重试 */
+function createBaiduHttpError(response: Response): TranslatorError {
+  if (response.status === 429) {
+    const retryAfterMs = parseRetryAfterMs(response.headers.get('Retry-After')) ?? 15_000;
+    return new TranslatorError({
+      code: 'RATE_LIMITED',
+      status: 429,
+      message: `百度翻译接口触发限流（HTTP 429），请在 ${Math.ceil(retryAfterMs / 1000)} 秒后重试`,
+      retryable: true,
+      retryAfterMs,
+      engineId: 'baidu',
+    });
+  }
+  return new TranslatorError({
+    code: response.status >= 500 ? 'NETWORK_ERROR' : 'INVALID_RESPONSE',
+    status: response.status,
+    message: `百度翻译接口 HTTP 异常（${response.status}）`,
+    retryable: response.status >= 500,
+    engineId: 'baidu',
+  });
+}
+
+/** 读取并校验百度翻译的 JSON 响应体（带超时保护） */
+async function readBaiduJson(
+  response: Response,
+  timeoutMs: number,
+): Promise<BaiduTranslateResponse> {
+  let data: unknown;
+  try {
+    data = await readResponseBody(response, 'json', timeoutMs);
+  } catch (err) {
+    // 读取超时按 TIMEOUT（可重试）向上传递，其余情况视为无法解析的响应
+    if (err instanceof TranslatorError) throw err;
+    throw new TranslatorError({
+      code: 'INVALID_RESPONSE',
+      message: '百度翻译返回了无法解析的 JSON 数据',
+      retryable: false,
+      engineId: 'baidu',
+    });
+  }
+  if (!data || typeof data !== 'object' || Array.isArray(data)) {
+    throw new TranslatorError({
+      code: 'INVALID_RESPONSE',
+      message: '百度翻译返回了无法解析的 JSON 数据',
+      retryable: false,
+      engineId: 'baidu',
+    });
+  }
+  return data as BaiduTranslateResponse;
+}
+
 function mapBaiduError(errorCode: string, errorMsg?: string): TranslatorError {
   const detail = errorMsg ? `（${errorMsg}）` : '';
   switch (errorCode) {
@@ -252,7 +317,7 @@ export const baiduTranslatorAdapter: TranslatorAdapter = {
       });
     }
 
-    const endpoint = params.engineConfig.baseUrl.trim() || BAIDU_DEFAULT_ENDPOINT;
+    const endpoint = resolveBaiduEndpoint(params.engineConfig);
     const from = BAIDU_LANG_MAP[params.sourceLang] ?? params.sourceLang;
     const to = BAIDU_LANG_MAP[params.targetLang] ?? params.targetLang;
     const salt = `${Date.now()}${Math.floor(Math.random() * 10000)}`;
@@ -281,26 +346,11 @@ export const baiduTranslatorAdapter: TranslatorAdapter = {
     );
 
     if (!response.ok) {
-      throw new TranslatorError({
-        code: response.status >= 500 ? 'NETWORK_ERROR' : 'INVALID_RESPONSE',
-        status: response.status,
-        message: `百度翻译接口 HTTP 异常（${response.status}）`,
-        retryable: response.status >= 500,
-        engineId: 'baidu',
-      });
+      discardResponse(response);
+      throw createBaiduHttpError(response);
     }
 
-    let data: BaiduTranslateResponse;
-    try {
-      data = (await response.json()) as BaiduTranslateResponse;
-    } catch {
-      throw new TranslatorError({
-        code: 'INVALID_RESPONSE',
-        message: '百度翻译返回了无法解析的 JSON 数据',
-        retryable: false,
-        engineId: 'baidu',
-      });
-    }
+    const data = await readBaiduJson(response, 15_000);
 
     if (data.error_code && data.error_code !== '52000') {
       throw mapBaiduError(data.error_code, data.error_msg);
@@ -340,19 +390,25 @@ export const baiduTranslatorAdapter: TranslatorAdapter = {
       });
     }
 
-    const endpoint = engineConfig.baseUrl.trim() || BAIDU_DEFAULT_ENDPOINT;
+    const endpoint = resolveBaiduEndpoint(engineConfig);
     const from = BAIDU_LANG_MAP[sourceLang] ?? sourceLang;
     const to = BAIDU_LANG_MAP[targetLang] ?? targetLang;
 
-    // 将单段内部的换行折为空格，保证与 trans_result 行数严格一一对应
-    const normalizedLines = items.map((it) => it.text.replace(/\r?\n+/g, ' ').trim());
-    const joined = normalizedLines.join('\n');
+    // 百度按行返回 trans_result：把每段按换行拆成多行，翻译后再按段拼回换行，
+    // 既无损保留块内换行，也不依赖可能被翻译改写的占位符
+    const linesByItem = items.map((it) =>
+      it.text
+        .split(/\r?\n/)
+        .map((line) => line.trim())
+        .filter(Boolean),
+    );
+    const joined = linesByItem.flat().join('\n');
 
-    // 百度单次请求建议 <= 5000 字节；超长时交由上层回退单条
-    if (new TextEncoder().encode(joined).length > 5000) {
+    // 百度单次请求建议 <= 5000 字节；超长或无有效文本时交由上层回退单条
+    if (!joined || new TextEncoder().encode(joined).length > 5000) {
       throw new TranslatorError({
         code: 'INVALID_RESPONSE',
-        message: '批量文本超出百度单次字节上限，自动回退逐条翻译',
+        message: '批量文本为空或超出百度单次字节上限，自动回退逐条翻译',
         retryable: false,
         engineId: 'baidu',
       });
@@ -383,21 +439,18 @@ export const baiduTranslatorAdapter: TranslatorAdapter = {
     );
 
     if (!response.ok) {
-      throw new TranslatorError({
-        code: response.status >= 500 ? 'NETWORK_ERROR' : 'INVALID_RESPONSE',
-        status: response.status,
-        message: `百度翻译接口 HTTP 异常（${response.status}）`,
-        retryable: response.status >= 500,
-        engineId: 'baidu',
-      });
+      discardResponse(response);
+      throw createBaiduHttpError(response);
     }
 
-    const data = (await response.json()) as BaiduTranslateResponse;
+    const data = await readBaiduJson(response, 20_000);
     if (data.error_code && data.error_code !== '52000') {
       throw mapBaiduError(data.error_code, data.error_msg);
     }
 
-    if (!Array.isArray(data.trans_result) || data.trans_result.length !== items.length) {
+    const transLines = data.trans_result;
+    const totalLines = linesByItem.reduce((sum, lines) => sum + lines.length, 0);
+    if (!Array.isArray(transLines) || transLines.length !== totalLines) {
       throw new TranslatorError({
         code: 'INVALID_RESPONSE',
         message: '百度批量返回行数不匹配，自动回退逐条翻译',
@@ -406,13 +459,22 @@ export const baiduTranslatorAdapter: TranslatorAdapter = {
       });
     }
 
+    // 按每段的行数把翻译结果依次拼回，段内各行之间恢复为换行
     const result: Record<string, string> = {};
-    items.forEach((item, idx) => {
-      const dst = data.trans_result?.[idx]?.dst?.trim();
-      if (dst) {
-        result[item.id] = dst;
+    let cursor = 0;
+    for (let index = 0; index < linesByItem.length; index += 1) {
+      const lines = linesByItem[index] ?? [];
+      const parts: string[] = [];
+      for (let i = 0; i < lines.length; i += 1) {
+        const dst = transLines[cursor]?.dst?.trim();
+        cursor += 1;
+        if (dst) parts.push(dst);
       }
-    });
+      const item = items[index];
+      if (item && parts.length > 0) {
+        result[item.id] = parts.join('\n');
+      }
+    }
     return { translations: result };
   },
 

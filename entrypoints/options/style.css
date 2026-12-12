@@ -747,50 +747,6 @@ input[type='range'] {
   gap: 6px;
 }
 
-.theme-tier-badge {
-  font-size: 10px;
-  font-weight: 700;
-  padding: 2px 6px;
-  border-radius: 999px;
-  line-height: 1.2;
-}
-
-.theme-tier-badge--free {
-  background: #f1f5f9;
-  color: #475569;
-}
-
-.theme-tier-badge--limited {
-  background: #e0f2fe;
-  color: #0369a1;
-  border: 1px solid #7dd3fc;
-}
-
-.theme-tier-badge--vip {
-  background: linear-gradient(135deg, #fef3c7, #fde68a);
-  color: #92400e;
-  border: 1px solid rgba(245, 158, 11, 0.35);
-}
-
-.vip-banner-card {
-  border-style: dashed;
-}
-
-.vip-banner-header {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-}
-
-.vip-tag {
-  font-size: 11px;
-  font-weight: 700;
-  padding: 2px 8px;
-  border-radius: 999px;
-  background: linear-gradient(135deg, #f59e0b, #d97706);
-  color: #ffffff;
-}
-
 .theme-card-name {
   font-size: 13px;
   font-weight: 700;

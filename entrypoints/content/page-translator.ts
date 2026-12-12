@@ -20,6 +20,7 @@ import type {
   RuntimeResponse,
   SyncStorageSchema,
 } from '../../utils/types';
+import { isDomainInList } from './domain';
 
 const STYLE_ELEMENT_ATTR = 'data-translator-style';
 const TRANSLATION_NODE_ATTR = 'data-translator-node';
@@ -385,6 +386,124 @@ function resolveInsertPlacement(
   return 'after';
 }
 
+/** 排除判定上下文：由设置构建一次，整页扫描与悬停单段翻译共用同一套规则 */
+interface ExcludeContext {
+  skipTags: Set<string>;
+  customSelectors: string[];
+}
+
+function buildExcludeContext(settings: SyncStorageSchema): ExcludeContext {
+  const skipTags = new Set<string>(HARD_SKIP_TAGS);
+  for (const tag of settings.pageTranslate.skipTags) {
+    const cleaned = tag.trim().toLowerCase();
+    if (cleaned) skipTags.add(cleaned);
+  }
+
+  const customSelectors = settings.pageTranslate.customExcludeSelectors
+    .map((s) => s.trim())
+    .filter(Boolean);
+
+  return { skipTags, customSelectors };
+}
+
+function isExcludedElement(el: Element, ctx: ExcludeContext): boolean {
+  const tag = el.tagName.toLowerCase();
+  if (ctx.skipTags.has(tag)) return true;
+  if (el.hasAttribute(TRANSLATION_NODE_ATTR)) return true;
+  if (el.getAttribute('translate') === 'no') return true;
+  for (const cls of HARD_SKIP_CLASSES) {
+    if (el.classList.contains(cls)) return true;
+  }
+  const role = el.getAttribute('role')?.trim().toLowerCase();
+  if (role && HARD_SKIP_ROLES.has(role)) return true;
+  if (el.getAttribute('aria-hidden') === 'true') return true;
+  if (el instanceof HTMLElement && el.isContentEditable) return true;
+
+  for (const selector of ctx.customSelectors) {
+    try {
+      if (el.matches(selector)) return true;
+    } catch {
+      // 忽略用户误填的非法 CSS 选择器
+    }
+  }
+  return false;
+}
+
+function isVisibleElement(
+  el: HTMLElement,
+  styleCache: WeakMap<Element, CSSStyleDeclaration>,
+): boolean {
+  const style = getCachedStyle(el, styleCache);
+  return style.display !== 'none' && style.visibility !== 'hidden' && style.opacity !== '0';
+}
+
+/**
+ * 提取块内可译文本（整页扫描与悬停单段翻译共用）：
+ * 跳过被排除的子元素、不可见内容与标记为不翻译的内联代码；
+ * 除完整文本外同步统计「非内联代码文本」，仅由代码等构成的无意义段落返回空串
+ */
+function extractTranslatableText(
+  rootEl: HTMLElement,
+  ctx: ExcludeContext,
+  styleCache: WeakMap<Element, CSSStyleDeclaration> = new WeakMap(),
+): string {
+  let fullText = '';
+  let nonCodeText = '';
+
+  const walk = (node: Node, insideInlineCode: boolean): void => {
+    if (node.nodeType === Node.TEXT_NODE) {
+      const val = node.nodeValue ?? '';
+      if (val) {
+        fullText += val;
+        if (!insideInlineCode) {
+          nonCodeText += val;
+        }
+      }
+      return;
+    }
+    if (node.nodeType !== Node.ELEMENT_NODE) return;
+
+    const childEl = node as Element;
+    const tag = childEl.tagName.toLowerCase();
+
+    if (INLINE_CODE_TAGS.has(tag)) {
+      if (
+        childEl.getAttribute('translate') === 'no' ||
+        childEl.classList.contains('notranslate')
+      ) {
+        return;
+      }
+      for (const grand of Array.from(childEl.childNodes)) {
+        walk(grand, true);
+      }
+      return;
+    }
+
+    if (isExcludedElement(childEl, ctx)) return;
+    if (childEl instanceof HTMLElement && !isVisibleElement(childEl, styleCache)) return;
+
+    // <br> 记为空格：textContent 不含换行，否则「第一行<br>第二行」会粘连成「第一行第二行」
+    if (tag === 'br') {
+      fullText += ' ';
+      nonCodeText += ' ';
+      return;
+    }
+
+    for (const grand of Array.from(childEl.childNodes)) {
+      walk(grand, insideInlineCode);
+    }
+  };
+
+  for (const child of Array.from(rootEl.childNodes)) {
+    walk(child, false);
+  }
+
+  if (isSkippableText(nonCodeText)) {
+    return '';
+  }
+  return fullText.replace(/\s+/g, ' ').trim();
+}
+
 export class PageTranslator {
   private getSettings: () => SyncStorageSchema;
   private isTranslated = false;
@@ -394,6 +513,9 @@ export class PageTranslator {
   private blockSeq = 0;
   private records: TranslatedBlockRecord[] = [];
   private trackedHosts = new WeakSet<HTMLElement>();
+  /** 悬停单段翻译涉及（请求中或已挂载）的宿主；不随整页翻译重置，避免同一段落重复翻译 */
+  private hoverHosts = new WeakSet<Element>();
+  private hoverHostCount = 0;
   private observedBlockMap = new Map<HTMLElement, string>();
   private dwellTimers = new Map<HTMLElement, number>();
   private queuedBlocks: PendingBlock[] = [];
@@ -427,6 +549,7 @@ export class PageTranslator {
   public async toggleSingleBlockAtPoint(clientX: number, clientY: number): Promise<void> {
     const settings = this.getSettings();
     if (!settings.general.enabled) return;
+    if (isDomainInList(window.location.hostname, settings.siteRules.disabledDomains)) return;
 
     const hit = document.elementFromPoint(clientX, clientY);
     if (!hit || !(hit instanceof HTMLElement)) return;
@@ -434,61 +557,61 @@ export class PageTranslator {
     // 若点在已生成的译文节点上，找到对应记录直接移除
     const existingTransNode = hit.closest(`[${TRANSLATION_NODE_ATTR}="translation"]`);
     if (existingTransNode) {
-      const idx = this.records.findIndex((r) => r.transNode === existingTransNode);
-      if (idx >= 0) {
-        const rec = this.records[idx]!;
-        this.restoreOriginalContent(rec);
-        rec.transNode.remove();
-        this.records.splice(idx, 1);
-        this.trackedHosts.delete(rec.hostEl);
+      const rec = this.records.find((r) => r.transNode === existingTransNode);
+      if (rec) {
+        this.removeBlockRecord(rec);
       }
       return;
     }
 
-    const skipTags = new Set<string>(HARD_SKIP_TAGS);
-    for (const tag of settings.pageTranslate.skipTags) {
-      const cleaned = tag.trim().toLowerCase();
-      if (cleaned) skipTags.add(cleaned);
-    }
+    // 与整页翻译共用同一套排除判定
+    const ctx = buildExcludeContext(settings);
 
-    // 向上寻找最近的候选正文块
+    // 向上寻找最近的候选正文块，沿途（含命中元素自身）任一节点被排除即跳过
     let targetEl: HTMLElement | null = hit;
     while (targetEl && targetEl !== document.body) {
-      const tag = targetEl.tagName.toLowerCase();
-      if (skipTags.has(tag)) return;
-      const role = targetEl.getAttribute('role')?.trim().toLowerCase();
-      if (role && HARD_SKIP_ROLES.has(role)) return;
-      if (BLOCK_CANDIDATE_TAGS.has(tag)) break;
+      if (isExcludedElement(targetEl, ctx)) return;
+      if (BLOCK_CANDIDATE_TAGS.has(targetEl.tagName.toLowerCase())) break;
       targetEl = targetEl.parentElement;
     }
     if (!targetEl || targetEl === document.body) return;
 
+    // 候选块之上的祖先被排除（如外层 notranslate 容器）同样跳过，与整页扫描一致
+    for (
+      let ancestor = targetEl.parentElement;
+      ancestor && ancestor !== document.body;
+      ancestor = ancestor.parentElement
+    ) {
+      if (isExcludedElement(ancestor, ctx)) return;
+    }
+
     // 若该段已翻译，再次轻按触发键则还原这一段
-    const existingIdx = this.records.findIndex((r) => r.hostEl === targetEl);
-    if (existingIdx >= 0) {
-      const rec = this.records[existingIdx]!;
-      this.restoreOriginalContent(rec);
-      rec.transNode.remove();
-      this.records.splice(existingIdx, 1);
-      this.trackedHosts.delete(rec.hostEl);
+    const existingRec = this.records.find((r) => r.hostEl === targetEl);
+    if (existingRec) {
+      this.removeBlockRecord(existingRec);
       return;
     }
 
+    // 该段的悬停请求正在进行中：连按不重复发起，也不提前释放其占用
+    if (this.hoverHosts.has(targetEl)) return;
+
     if (resolveInsertPlacement(targetEl) === 'skip') return;
 
-    const rawText = (targetEl.innerText || targetEl.textContent || '')
-      .replace(/\s+/g, ' ')
-      .trim();
+    // 按整页翻译的规则取文本：排除内联代码、translate="no" 与不可见内容，仅剩代码的段落视为无可译文本
+    const rawText = extractTranslatableText(targetEl, ctx);
     if (
-      isSkippableText(rawText) ||
+      !rawText ||
       rawText.length > MAX_BLOCK_TEXT_LENGTH ||
       isBlockAlreadyTargetLanguage(rawText, settings.general.targetLang)
     ) {
       return;
     }
 
+    // 记录请求发起时的悬停占用表：仅 restore() 会替换它，据此判断请求期间是否发生过整页还原
+    const hoverSetAtRequest = this.hoverHosts;
     this.ensureStyleInjected(settings.pageTranslate.fontSizeScale);
     this.trackedHosts.add(targetEl);
+    this.trackHoverHost(targetEl);
 
     const msg: RuntimeMessage = {
       type: 'TRANSLATE_TEXT',
@@ -504,16 +627,45 @@ export class PageTranslator {
       const res = (await chrome.runtime.sendMessage(
         msg,
       )) as RuntimeResponse<{ translatedText: string }> | undefined;
-      if (!targetEl.isConnected) return;
+      // 异步返回后复核：节点仍在文档内、期间未发生整页还原、插件仍启用且当前站点未被禁用。
+      // 仅 runId 变化但未经过还原（如请求期间直接开启整页翻译）时悬停占用仍在，照常处理；
+      // 新一轮翻译若在还原后启动，已把该段当作普通块重新收集，这里挂载的结果重复时会被丢弃
+      const latestSettings = this.getSettings();
+      const ownershipReset = this.hoverHosts !== hoverSetAtRequest;
+      if (
+        !targetEl.isConnected ||
+        (ownershipReset && !this.isTranslated) ||
+        !latestSettings.general.enabled ||
+        isDomainInList(window.location.hostname, latestSettings.siteRules.disabledDomains)
+      ) {
+        if (!ownershipReset) this.releaseHoverHost(targetEl);
+        return;
+      }
       if (res?.ok && res.data.translatedText) {
-        if (!isRedundantTranslation(rawText, res.data.translatedText)) {
-          this.mountTranslatedNode(
-            `hover_${++this.blockSeq}`,
-            { element: targetEl, text: rawText },
-            res.data.translatedText,
-            'done',
-            settings,
-          );
+        // 页面未处于整页翻译态时，单段译文跟随当前设置的展示模式（「仅看译文」时隐藏原文）
+        if (!this.isTranslated) {
+          this.currentDisplayMode = latestSettings.pageTranslate.displayMode;
+        }
+        const mounted = !isRedundantTranslation(rawText, res.data.translatedText)
+          ? this.mountTranslatedNode(
+              `hover_${++this.blockSeq}`,
+              { element: targetEl, text: rawText },
+              res.data.translatedText,
+              'done',
+              latestSettings,
+            )
+          : false;
+        if (!mounted) {
+          if (!ownershipReset) this.releaseHoverHost(targetEl);
+          return;
+        }
+        // 整页翻译进行中时该段已由悬停翻译完成，取消其排队观察，避免再翻一次
+        this.intersectionObserver?.unobserve(targetEl);
+        this.observedBlockMap.delete(targetEl);
+        const dwellTimer = this.dwellTimers.get(targetEl);
+        if (dwellTimer !== undefined) {
+          window.clearTimeout(dwellTimer);
+          this.dwellTimers.delete(targetEl);
         }
       } else if (res && !res.ok) {
         this.mountTranslatedNode(
@@ -521,11 +673,15 @@ export class PageTranslator {
           { element: targetEl, text: rawText },
           `[Error] ${res.error.message}`,
           'error',
-          settings,
+          latestSettings,
         );
+        // 失败占位不占用该段，后续整页翻译可重新翻译
+        if (!ownershipReset) this.releaseHoverHost(targetEl);
+      } else {
+        if (!ownershipReset) this.releaseHoverHost(targetEl);
       }
     } catch {
-      this.trackedHosts.delete(targetEl);
+      this.releaseHoverHost(targetEl);
     }
   }
 
@@ -589,6 +745,9 @@ export class PageTranslator {
       engineId: settings.general.activeEngineId,
     });
 
+    // 同步会话状态期间可能已被还原或开启了新一轮翻译：过期的一轮不再启动观察器
+    if (currentRun !== this.runId || !this.isTranslated) return;
+
     if (this.currentStrategy !== 'full') {
       this.startIntersectionObserver(currentRun, this.currentStrategy);
     }
@@ -600,13 +759,16 @@ export class PageTranslator {
    * 按当前所选策略分发待翻译块：
    * - full：整页全量翻译（当前首屏段落排最前，立即分批翻译整页）
    * - preload：智能预加载（视口上下 250px 缓冲，进入即翻译）
-   * - viewport：严格视口按需（视口 40px 微缓冲 + 150ms 驻留防快速滚屏浪费）
+   * - viewport：严格视口按需（视口 40px 微缓冲 + 220ms 驻留防快速滚屏浪费）
    */
   private registerBlocksForTranslate(
     blocks: PendingBlock[],
     currentRun: number,
   ): void {
     if (!this.isTranslated || currentRun !== this.runId) return;
+
+    // 注册新块前先清理已脱离文档的节点，释放其占用的段数配额
+    this.purgeDetachedBlocks();
 
     const remainingCapacity =
       MAX_BLOCKS_PER_PAGE -
@@ -655,6 +817,46 @@ export class PageTranslator {
     this.dwellTimers.clear();
   }
 
+  /**
+   * 清理已脱离文档的节点并释放其占用的段数配额：
+   * SPA 路由切换、虚拟列表回收后，旧块若一直滞留在 records 与 observedBlockMap 中，
+   * 既造成强引用泄漏，也会把 MAX_BLOCKS_PER_PAGE 配额耗尽，导致后续动态内容不再翻译
+   */
+  private purgeDetachedBlocks(): void {
+    if (this.records.length > 0) {
+      let writeIndex = 0;
+      for (let readIndex = 0; readIndex < this.records.length; readIndex += 1) {
+        const rec = this.records[readIndex];
+        if (!rec) continue;
+        // 译文节点已被站点改写移除的记录同样失效：保留会让该块之后的新译文被当作重复而丢弃
+        if (rec.hostEl.isConnected && rec.transNode.isConnected) {
+          this.records[writeIndex] = rec;
+          writeIndex += 1;
+          continue;
+        }
+        // 先还原原文再丢弃：节点若被框架重新插回文档，不会残留被清空的原文与隐藏属性
+        this.restoreOriginalContent(rec);
+        rec.transNode.remove();
+        this.trackedHosts.delete(rec.hostEl);
+        this.untrackHoverHost(rec.hostEl);
+      }
+      this.records.length = writeIndex;
+    }
+
+    for (const el of this.observedBlockMap.keys()) {
+      if (el.isConnected) continue;
+      this.intersectionObserver?.unobserve(el);
+      this.observedBlockMap.delete(el);
+    }
+
+    for (const el of this.dwellTimers.keys()) {
+      if (el.isConnected) continue;
+      const timer = this.dwellTimers.get(el);
+      if (timer !== undefined) window.clearTimeout(timer);
+      this.dwellTimers.delete(el);
+    }
+  }
+
   private startIntersectionObserver(
     currentRun: number,
     strategy: Exclude<PageLoadingStrategy, 'full'>,
@@ -673,7 +875,7 @@ export class PageTranslator {
           const el = entry.target as HTMLElement;
 
           if (!entry.isIntersecting) {
-            // 严格视口模式：未驻留满 150ms 即滑出屏幕，直接撤回不发请求
+            // 严格视口模式：未驻留满 220ms 即滑出屏幕，直接撤回不发请求
             if (isStrictViewport) {
               const existingTimer = this.dwellTimers.get(el);
               if (existingTimer !== undefined) {
@@ -812,8 +1014,15 @@ export class PageTranslator {
             this.mountTranslatedNode(item.id, blk, item.data.translatedText, 'done', settings);
           } else {
             // 单条失败时静默提示或轻量标记，避免破坏整页观感
-            const errText = item.error?.message ?? '翻译失败';
-            this.mountTranslatedNode(item.id, blk, `[翻译失败] ${errText}`, 'error', settings);
+            const uiLang = settings.general.uiLanguage ?? 'zh-CN';
+            const errText = item.error?.message ?? t('pageTranslateFailedFallback', uiLang);
+            this.mountTranslatedNode(
+              item.id,
+              blk,
+              `${t('pageTranslateFailedPrefix', uiLang)} ${errText}`,
+              'error',
+              settings,
+            );
           }
         }
       }
@@ -829,7 +1038,8 @@ export class PageTranslator {
   }
 
   /**
-   * 译文就绪后再挂载至 DOM（零“译文中...”占位，带柔和淡入动效）
+   * 译文就绪后再挂载至 DOM（零“译文中...”占位，带柔和淡入动效）。
+   * 返回是否真正挂载：同一宿主只保留一条译文，重复结果会被丢弃。
    */
   private mountTranslatedNode(
     id: string,
@@ -837,7 +1047,20 @@ export class PageTranslator {
     text: string,
     state: 'done' | 'error',
     settings: SyncStorageSchema,
-  ): void {
+  ): boolean {
+    const existingIdx = this.records.findIndex((r) => r.hostEl === block.element);
+    const existing = existingIdx >= 0 ? this.records[existingIdx] : undefined;
+    if (state === 'done') {
+      if (existing) {
+        // 已有正常译文：悬停翻译与整页翻译并发命中同一段落时丢弃本次结果
+        if (existing.transNode.getAttribute('data-translator-state') !== 'error') return false;
+        // 仅有失败占位：移除后由本次译文替换
+        this.removeBlockRecord(existing);
+      }
+    } else if (existing) {
+      return false;
+    }
+
     const transNode = document.createElement('span');
     transNode.setAttribute(TRANSLATION_NODE_ATTR, 'translation');
     transNode.setAttribute('data-translator-preset', settings.pageTranslate.stylePreset);
@@ -849,7 +1072,7 @@ export class PageTranslator {
     transNode.textContent = text;
 
     const placement = resolveInsertPlacement(block.element);
-    if (placement === 'skip') return;
+    if (placement === 'skip') return false;
 
     const insertedAfter = placement === 'after';
     if (insertedAfter) {
@@ -889,6 +1112,7 @@ export class PageTranslator {
       this.hideOriginalContent(record);
     }
     this.records.push(record);
+    return true;
   }
 
   private updateProgressPill(): void {
@@ -979,8 +1203,13 @@ export class PageTranslator {
           this.pendingMutationRoots.clear();
           return;
         }
-        const roots = Array.from(this.pendingMutationRoots).filter((r) => r.isConnected);
+        const pendingRoots = Array.from(this.pendingMutationRoots);
         this.pendingMutationRoots.clear();
+
+        // 动态扫描前先清理已脱离文档的节点：释放段数配额，并让被回收复用的节点可以重新翻译
+        this.purgeDetachedBlocks();
+
+        const roots = pendingRoots.filter((r) => r.isConnected);
         if (roots.length === 0) return;
 
         const latestSettings = this.getSettings();
@@ -1075,15 +1304,21 @@ export class PageTranslator {
     this.pendingMutationRoots.clear();
   }
 
+  /** 是否有已挂载的译文（整页翻译或悬停单段翻译） */
+  public hasAnyTranslations(): boolean {
+    return this.records.length > 0;
+  }
+
   /**
-   * 动态切换展示模式（双语对照 / 仅看译文）或样式预设，无需重新请求接口
+   * 动态切换展示模式（双语对照 / 仅看译文）或样式预设，无需重新请求接口。
+   * 页面未处于整页翻译态但存在悬停单段译文时，同样要把新的视觉设置应用到这些译文上
    */
   public async applyVisualSettings(
     displayMode: PageDisplayMode,
     stylePreset: PageStylePreset,
     fontSizeScale: number,
   ): Promise<void> {
-    if (!this.isTranslated) return;
+    if (!this.isTranslated && this.records.length === 0) return;
 
     this.ensureStyleInjected(fontSizeScale);
     const scale = Math.min(1.3, Math.max(0.75, fontSizeScale || 0.95));
@@ -1099,13 +1334,16 @@ export class PageTranslator {
 
     if (displayMode !== this.currentDisplayMode) {
       this.applyDisplayMode(displayMode);
-      const settings = this.getSettings();
-      await this.syncSessionState({
-        isTranslated: true,
-        displayMode,
-        targetLang: settings.general.targetLang,
-        engineId: settings.general.activeEngineId,
-      });
+      // 仅整页翻译态需要同步标签页状态（Popup 据此显示当前模式）
+      if (this.isTranslated) {
+        const settings = this.getSettings();
+        await this.syncSessionState({
+          isTranslated: true,
+          displayMode,
+          targetLang: settings.general.targetLang,
+          engineId: settings.general.activeEngineId,
+        });
+      }
     }
   }
 
@@ -1125,6 +1363,8 @@ export class PageTranslator {
     }
     this.records = [];
     this.trackedHosts = new WeakSet<HTMLElement>();
+    this.hoverHosts = new WeakSet<Element>();
+    this.hoverHostCount = 0;
     this.inFlightCount = 0;
     this.completedCount = 0;
     this.totalQueuedCount = 0;
@@ -1138,10 +1378,42 @@ export class PageTranslator {
     await this.syncSessionState(null);
   }
 
+  private trackHoverHost(el: Element): void {
+    if (this.hoverHosts.has(el)) return;
+    this.hoverHosts.add(el);
+    this.hoverHostCount += 1;
+  }
+
+  private untrackHoverHost(el: Element): void {
+    if (!this.hoverHosts.has(el)) return;
+    this.hoverHosts.delete(el);
+    this.hoverHostCount = Math.max(0, this.hoverHostCount - 1);
+  }
+
+  /** 悬停翻译未挂载译文（冗余、失败或节点已断开）时，释放对该段落的占用 */
+  private releaseHoverHost(el: HTMLElement): void {
+    this.trackedHosts.delete(el);
+    this.untrackHoverHost(el);
+  }
+
+  /** 移除单条译文记录并还原对应原文（供悬停单段翻译的开关使用） */
+  private removeBlockRecord(rec: TranslatedBlockRecord): void {
+    this.restoreOriginalContent(rec);
+    rec.transNode.remove();
+    const idx = this.records.indexOf(rec);
+    if (idx >= 0) {
+      this.records.splice(idx, 1);
+    }
+    this.releaseHoverHost(rec.hostEl);
+  }
+
   private applyDisplayMode(mode: PageDisplayMode): void {
     this.currentDisplayMode = mode;
     for (const rec of this.records) {
-      if (mode === 'replace') {
+      // 失败占位不是译文：「仅看译文」模式下跳过它并保留原文，避免整块内容从页面上消失
+      const isErrorPlaceholder =
+        rec.transNode.getAttribute('data-translator-state') === 'error';
+      if (mode === 'replace' && !isErrorPlaceholder) {
         this.hideOriginalContent(rec);
       } else {
         this.restoreOriginalContent(rec);
@@ -1195,64 +1467,20 @@ export class PageTranslator {
   ): PendingBlock[] {
     if (!root) return [];
 
-    const skipTags = new Set<string>(HARD_SKIP_TAGS);
-    for (const tag of settings.pageTranslate.skipTags) {
-      const cleaned = tag.trim().toLowerCase();
-      if (cleaned) skipTags.add(cleaned);
-    }
-
-    const customSelectors = settings.pageTranslate.customExcludeSelectors
-      .map((s) => s.trim())
-      .filter(Boolean);
-
-    const isExcludedElement = (el: Element): boolean => {
-      const tag = el.tagName.toLowerCase();
-      if (skipTags.has(tag)) return true;
-      if (el.hasAttribute(TRANSLATION_NODE_ATTR)) return true;
-      if (el.getAttribute('translate') === 'no') return true;
-      for (const cls of HARD_SKIP_CLASSES) {
-        if (el.classList.contains(cls)) return true;
-      }
-      const role = el.getAttribute('role')?.trim().toLowerCase();
-      if (role && HARD_SKIP_ROLES.has(role)) return true;
-      if (el.getAttribute('aria-hidden') === 'true') return true;
-      if (el instanceof HTMLElement && el.isContentEditable) return true;
-
-      for (const selector of customSelectors) {
-        try {
-          if (el.matches(selector)) return true;
-        } catch {
-          // 忽略用户误填的非法 CSS 选择器
-        }
-      }
-      return false;
-    };
+    const ctx = buildExcludeContext(settings);
+    const styleCache = new WeakMap<Element, CSSStyleDeclaration>();
 
     let ancestor: Element | null = root;
     while (ancestor && ancestor !== document.body) {
-      if (isExcludedElement(ancestor)) return [];
+      if (isExcludedElement(ancestor, ctx)) return [];
       ancestor = ancestor.parentElement;
     }
-
-    const styleCache = new WeakMap<Element, CSSStyleDeclaration>();
-
-    const isVisibleElement = (el: HTMLElement): boolean => {
-      const style = getCachedStyle(el, styleCache);
-      if (
-        style.display === 'none' ||
-        style.visibility === 'hidden' ||
-        style.opacity === '0'
-      ) {
-        return false;
-      }
-      return true;
-    };
 
     const candidates: HTMLElement[] = [];
 
     if (
       root !== document.body &&
-      !isExcludedElement(root) &&
+      !isExcludedElement(root, ctx) &&
       BLOCK_CANDIDATE_TAGS.has(root.tagName.toLowerCase())
     ) {
       candidates.push(root);
@@ -1261,7 +1489,7 @@ export class PageTranslator {
     const walker = document.createTreeWalker(root, NodeFilter.SHOW_ELEMENT, {
       acceptNode(node) {
         const el = node as Element;
-        if (isExcludedElement(el)) {
+        if (isExcludedElement(el, ctx)) {
           return NodeFilter.FILTER_REJECT;
         }
         const tag = el.tagName.toLowerCase();
@@ -1278,80 +1506,48 @@ export class PageTranslator {
       current = walker.nextNode();
     }
 
-    const extractTranslatableText = (rootEl: HTMLElement): string => {
-      let fullText = '';
-      let nonCodeText = '';
-
-      const walk = (node: Node, insideInlineCode: boolean): void => {
-        if (node.nodeType === Node.TEXT_NODE) {
-          const val = node.nodeValue ?? '';
-          if (val) {
-            fullText += val;
-            if (!insideInlineCode) {
-              nonCodeText += val;
-            }
-          }
-          return;
-        }
-        if (node.nodeType !== Node.ELEMENT_NODE) return;
-
-        const childEl = node as Element;
-        const tag = childEl.tagName.toLowerCase();
-
-        if (INLINE_CODE_TAGS.has(tag)) {
-          if (
-            childEl.getAttribute('translate') === 'no' ||
-            childEl.classList.contains('notranslate')
-          ) {
-            return;
-          }
-          for (const grand of Array.from(childEl.childNodes)) {
-            walk(grand, true);
-          }
-          return;
-        }
-
-        if (isExcludedElement(childEl)) return;
-        if (childEl instanceof HTMLElement && !isVisibleElement(childEl)) return;
-
-        for (const grand of Array.from(childEl.childNodes)) {
-          walk(grand, insideInlineCode);
-        }
-      };
-
-      for (const child of Array.from(rootEl.childNodes)) {
-        walk(child, false);
-      }
-
-      if (isSkippableText(nonCodeText)) {
-        return '';
-      }
-      return fullText.replace(/\s+/g, ' ').trim();
-    };
-
     // O(n) 叶子块筛选：每选中一个块，沿 parentElement 标记其祖先，避免 O(n²) 的 contains 遍历
     const selectedAncestors = new Set<Element>();
-    const results: PendingBlock[] = [];
-
-    for (let i = candidates.length - 1; i >= 0; i -= 1) {
-      const el = candidates[i];
-      if (!el || selectedAncestors.has(el) || !isVisibleElement(el)) continue;
-
-      // 提前过滤掉插入译文必然导致横向挤压变形的单行 Flex/Grid 工具条容器
-      if (resolveInsertPlacement(el, styleCache) === 'skip') continue;
-
-      const text = extractTranslatableText(el);
-      if (isSkippableText(text)) continue;
-      if (text.length > MAX_BLOCK_TEXT_LENGTH) continue;
-      if (isBlockAlreadyTargetLanguage(text, settings.general.targetLang)) continue;
-
-      results.push({ element: el, text });
+    const markAncestorsSelected = (el: Element): void => {
       let p = el.parentElement;
       while (p && !selectedAncestors.has(p)) {
         selectedAncestors.add(p);
         if (p === root) break;
         p = p.parentElement;
       }
+    };
+
+    // 悬停翻译涉及的段落（含其内部子块）视为已翻译：不重复收集，但照常标记祖先，
+    // 避免父块被整体翻译后与悬停译文内容重叠
+    const hasHoverHosts = this.hoverHostCount > 0;
+    const isCoveredByHoverHost = (el: Element): boolean => {
+      for (let node: Element | null = el; node && node !== document.body; node = node.parentElement) {
+        if (this.hoverHosts.has(node)) return true;
+      }
+      return false;
+    };
+
+    const results: PendingBlock[] = [];
+
+    for (let i = candidates.length - 1; i >= 0; i -= 1) {
+      const el = candidates[i];
+      if (!el || selectedAncestors.has(el) || !isVisibleElement(el, styleCache)) continue;
+
+      if (hasHoverHosts && isCoveredByHoverHost(el)) {
+        markAncestorsSelected(el);
+        continue;
+      }
+
+      // 提前过滤掉插入译文必然导致横向挤压变形的单行 Flex/Grid 工具条容器
+      if (resolveInsertPlacement(el, styleCache) === 'skip') continue;
+
+      const text = extractTranslatableText(el, ctx, styleCache);
+      if (isSkippableText(text)) continue;
+      if (text.length > MAX_BLOCK_TEXT_LENGTH) continue;
+      if (isBlockAlreadyTargetLanguage(text, settings.general.targetLang)) continue;
+
+      results.push({ element: el, text });
+      markAncestorsSelected(el);
     }
 
     results.reverse();

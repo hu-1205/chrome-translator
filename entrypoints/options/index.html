@@ -129,7 +129,7 @@
           </div>
         </section>
 
-        <!-- 1.5 外观与皮肤（预留 VIP 皮肤扩展） -->
+        <!-- 1.5 外观与皮肤 -->
         <section class="panel" data-panel="appearance">
           <div class="form-card">
             <div>
@@ -137,16 +137,6 @@
               <div class="form-desc" data-i18n="appearanceDesc">切换后实时同步至 Popup 弹窗、设置页与网页划词翻译卡片，无需刷新页面</div>
             </div>
             <div id="theme-gallery" class="theme-gallery"></div>
-          </div>
-
-          <div class="form-card vip-banner-card">
-            <div class="vip-banner-header">
-              <span class="vip-tag" data-i18n="vipTag">VIP 皮肤权益</span>
-              <span class="form-label" data-i18n="vipThemesTitle">柔和治愈 · 粉嫩草莓 · 奶油卡通</span>
-            </div>
-            <div class="form-desc" data-i18n="vipThemesDesc">
-              以上 3 款风格皮肤已归类为 VIP 权益，松青极简与赛博科技归为免费 / 限免。
-            </div>
           </div>
         </section>
 
@@ -162,15 +152,6 @@
 
             <div class="preset-bar" id="openai-preset-bar">
               <span class="preset-title" data-i18n="presetTitle">一键省钱预设：</span>
-              <button
-                type="button"
-                class="preset-chip"
-                data-base-url="https://api.siliconflow.cn/v1"
-                data-model="Qwen/Qwen2.5-7B-Instruct"
-                data-i18n="presetSiliconFlow"
-              >
-                硅基流动（免费 7B）
-              </button>
               <button
                 type="button"
                 class="preset-chip"
@@ -240,7 +221,7 @@
                   placeholder="https://api.openai.com/v1"
                 />
                 <span class="form-desc" id="desc-base-url" data-i18n="fieldBaseUrlDescOpenAI">
-                  支持 OpenAI、DeepSeek (https://api.deepseek.com/v1)、OpenRouter、硅基流动或本地 Ollama (http://localhost:11434/v1)
+                  支持 OpenAI、DeepSeek (https://api.deepseek.com/v1)、OpenRouter 或本地 Ollama (http://localhost:11434/v1)
                 </span>
               </label>
 
@@ -272,6 +253,14 @@
                 <textarea id="eng-system-prompt" class="textarea-control" rows="3"></textarea>
                 <span class="form-desc" data-i18n="fieldPromptDesc">保持提示词固定可最大化触发 DeepSeek / OpenAI 的服务端 Prompt 缓存折扣</span>
               </label>
+
+              <div class="form-row" id="field-disable-thinking">
+                <div>
+                  <div class="form-label" data-i18n="fieldDisableThinkingLabel">关闭模型思考模式（推荐，省 Token 且提速）</div>
+                  <div class="form-desc" data-i18n="fieldDisableThinkingDesc">自动适配 Qwen3 / 百炼 / Ollama / Gemini 等关思考参数；遇不支持该参数的中转接口会自动回退重试</div>
+                </div>
+                <input type="checkbox" id="eng-disable-thinking" class="checkbox-lg" />
+              </div>
             </div>
 
             <div class="test-bar">

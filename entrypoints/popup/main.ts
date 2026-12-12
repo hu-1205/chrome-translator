@@ -29,7 +29,7 @@ import type {
   TranslateResultPayload,
   UsageStats,
 } from '../../utils/types';
-import { isDomainInList } from '../content/domain';
+import { isDomainInList, normalizeDomain } from '../content/domain';
 
 function requireEl<T extends HTMLElement>(id: string): T {
   const el = document.getElementById(id);
@@ -228,10 +228,16 @@ async function loadActiveTabInfo(): Promise<void> {
       type: 'GET_TAB_STATE',
       payload: { tabId: activeTabId },
     };
-    const res = (await chrome.runtime.sendMessage(
-      msg,
-    )) as RuntimeResponse<TabTranslationState | null> | undefined;
-    activeTabState = res?.ok ? res.data : null;
+    // 读取失败（如后台刚被唤醒或重启）时按未翻译处理，不能让初始化流程因此中断
+    activeTabState = null;
+    try {
+      const res = (await chrome.runtime.sendMessage(
+        msg,
+      )) as RuntimeResponse<TabTranslationState> | null | undefined;
+      activeTabState = res?.ok ? res.data : null;
+    } catch {
+      activeTabState = null;
+    }
   }
 }
 
@@ -286,30 +292,39 @@ async function handleDisplayModeChange(mode: PageDisplayMode): Promise<void> {
   renderUI();
 }
 
+/**
+ * 移除列表中所有匹配该站点的规则（精确规则与父域名规则）。
+ * 只移除精确匹配的话，被父域名规则覆盖的子站点会一直显示为已勾选、无法关闭
+ */
+function removeRulesForHost(rules: string[], hostname: string): string[] {
+  return rules.filter((rule) => !isDomainInList(hostname, [rule]));
+}
+
 async function handleDomainRuleToggle(
   kind: 'auto' | 'disable',
   checked: boolean,
 ): Promise<void> {
-  if (!activeHostname) return;
+  const hostname = normalizeDomain(activeHostname);
+  if (!hostname) return;
 
-  const autoList = currentSettings.siteRules.autoTranslateDomains.filter(
-    (d) => d.toLowerCase() !== activeHostname,
-  );
-  const disableList = currentSettings.siteRules.disabledDomains.filter(
-    (d) => d.toLowerCase() !== activeHostname,
-  );
+  const { autoTranslateDomains, disabledDomains } = currentSettings.siteRules;
 
-  if (kind === 'auto' && checked) {
-    autoList.push(activeHostname);
-  } else if (kind === 'disable' && checked) {
-    disableList.push(activeHostname);
-  }
+  // 当前列表：移除所有匹配当前站点的规则后按需写入当前站点。
+  // 关闭时只动当前列表；开启时另一项必须让位，保证「自动翻译」与「禁用站点」严格互斥
+  const ownList = removeRulesForHost(
+    kind === 'auto' ? autoTranslateDomains : disabledDomains,
+    hostname,
+  );
+  if (checked) ownList.push(hostname);
+  const otherList = checked
+    ? removeRulesForHost(kind === 'auto' ? disabledDomains : autoTranslateDomains, hostname)
+    : [...(kind === 'auto' ? disabledDomains : autoTranslateDomains)];
 
   currentSettings = await setSyncSettings({
-    siteRules: {
-      autoTranslateDomains: autoList,
-      disabledDomains: disableList,
-    },
+    siteRules:
+      kind === 'auto'
+        ? { autoTranslateDomains: ownList, disabledDomains: otherList }
+        : { autoTranslateDomains: otherList, disabledDomains: ownList },
   });
   renderUI();
 }

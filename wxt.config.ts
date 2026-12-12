@@ -6,7 +6,7 @@ export default defineConfig({
     description: '小胡翻译：支持划词翻译、整页双语对照与多引擎 BYOK 适配的轻量级 Chrome 翻译扩展',
     version: '0.1.0',
     permissions: ['storage', 'contextMenus', 'activeTab'],
-    optional_host_permissions: ['https://*/*', 'http://localhost/*'],
+    optional_host_permissions: ['https://*/*', 'http://localhost/*', 'http://127.0.0.1/*'],
     commands: {
       'toggle-page-translate': {
         suggested_key: {

@@ -9,6 +9,7 @@ import type {
   SerializedTranslatorError,
   TranslatorErrorCode,
 } from '../types';
+import { DEFAULT_ENGINE_CONFIGS } from '../storage';
 
 export class TranslatorError extends Error {
   readonly code: TranslatorErrorCode;
@@ -94,8 +95,100 @@ export function parseRetryAfterMs(headerValue: string | null): number | undefine
   return undefined;
 }
 
+// ==================== 引擎地址安全校验 ====================
+
+/** INVALID_CONFIG 固定文案的起始标识：后台据此在英文界面下匹配对应的英文提示 */
+export const INVALID_CONFIG_KEY_ORIGIN_PREFIX = '接口地址已变更';
+export const INVALID_CONFIG_TEST_ORIGIN_PREFIX = '测试地址与已保存配置不同源';
+
 /**
- * 带超时控制的 fetch 封装
+ * 解析引擎 baseUrl 的源（scheme + host + port）；空地址或非法地址返回 null
+ */
+export function getEngineUrlOrigin(baseUrl: string | undefined): string | null {
+  const trimmed = (baseUrl ?? '').trim();
+  if (!trimmed) return null;
+  try {
+    return new URL(trimmed).origin;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * 解析引擎实际请求地址的源：地址为空时回退到该引擎的默认地址
+ */
+export function resolveEngineUrlOrigin(
+  engineId: EngineId,
+  baseUrl: string | undefined,
+): string | null {
+  return (
+    getEngineUrlOrigin(baseUrl) ?? getEngineUrlOrigin(DEFAULT_ENGINE_CONFIGS[engineId].baseUrl)
+  );
+}
+
+/**
+ * 引擎 baseUrl 白名单：仅允许 https，或本机 http://localhost / http://127.0.0.1（本地模型）。
+ * 空地址放行（各适配器的默认地址均为 https）；其余明文 http、私有网段与非 http(s) 协议一律拒绝，
+ * 防止凭据被发往不安全的地址。
+ */
+export function isAllowedEngineBaseUrl(baseUrl: string | undefined): boolean {
+  const trimmed = (baseUrl ?? '').trim();
+  if (!trimmed) return true;
+
+  let parsed: URL;
+  try {
+    parsed = new URL(trimmed);
+  } catch {
+    return false;
+  }
+  if (parsed.protocol === 'https:') return true;
+  return (
+    parsed.protocol === 'http:' &&
+    (parsed.hostname === 'localhost' || parsed.hostname === '127.0.0.1')
+  );
+}
+
+/**
+ * 发起外部请求前校验引擎地址（后台在分发请求时已先行校验，适配器内为最后一道防线）
+ */
+export function assertAllowedEngineBaseUrl(
+  baseUrl: string | undefined,
+  engineId?: EngineId,
+): void {
+  if (isAllowedEngineBaseUrl(baseUrl)) return;
+  throw new TranslatorError({
+    code: 'INVALID_CONFIG',
+    message:
+      '接口地址不安全，已阻止请求：接口地址仅支持 https:// 或本机 http://localhost、http://127.0.0.1，请在设置中修改',
+    retryable: false,
+    engineId,
+  });
+}
+
+/**
+ * 响应体读取阶段的超时保护：fetch 的超时只覆盖到响应头返回，之后流式读取响应体仍可能卡死，
+ * 而适配器的读取都发生在引擎并发槽内。按 Response 暂存中止控制器与清理函数，供 readResponseBody 使用
+ */
+interface ResponseBodyGuard {
+  abort: () => void;
+  dispose: () => void;
+  /** 底层连接是否已被超时计时器中止（外部 signal 触发的中止不算） */
+  isTimedOut: () => boolean;
+}
+
+const responseBodyGuards = new WeakMap<Response, ResponseBodyGuard>();
+
+function createResponseReadTimeoutError(): TranslatorError {
+  return new TranslatorError({
+    code: 'TIMEOUT',
+    message: '读取翻译接口响应超时，请检查网络后重试',
+    retryable: true,
+  });
+}
+
+/**
+ * 带超时控制的 fetch 封装。
+ * 响应头返回后超时并未结束：剩余的超时保护交由 readResponseBody 接管，读取结束（或超时）后才清理
  */
 export async function fetchWithTimeout(
   url: string,
@@ -114,18 +207,78 @@ export async function fetchWithTimeout(
     }
   }
 
-  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  let timedOut = false;
+  const timer = setTimeout(() => {
+    timedOut = true;
+    controller.abort();
+  }, timeoutMs);
+  const dispose = () => {
+    clearTimeout(timer);
+    externalSignal?.removeEventListener('abort', onExternalAbort);
+  };
+
   try {
-    return await fetch(url, {
+    const response = await fetch(url, {
       ...init,
       signal: controller.signal,
     });
-  } finally {
-    clearTimeout(timer);
-    if (externalSignal) {
-      externalSignal.removeEventListener('abort', onExternalAbort);
-    }
+    responseBodyGuards.set(response, { abort: () => controller.abort(), dispose, isTimedOut: () => timedOut });
+    return response;
+  } catch (err) {
+    dispose();
+    throw err;
   }
+}
+
+export function readResponseBody(
+  response: Response,
+  mode: 'json',
+  timeoutMs?: number,
+): Promise<unknown>;
+export function readResponseBody(
+  response: Response,
+  mode: 'text',
+  timeoutMs?: number,
+): Promise<string>;
+/**
+ * 读取响应体（带超时保护）：读取超时则中止底层连接并按 TIMEOUT 处理，
+ * 避免卡死的响应流一直占着引擎并发槽
+ */
+export async function readResponseBody(
+  response: Response,
+  mode: 'json' | 'text',
+  timeoutMs = 20_000,
+): Promise<unknown> {
+  const guard = responseBodyGuards.get(response);
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    return await Promise.race([
+      mode === 'json' ? response.json() : response.text(),
+      new Promise<never>((_, reject) => {
+        timer = setTimeout(() => {
+          guard?.abort();
+          reject(createResponseReadTimeoutError());
+        }, timeoutMs);
+      }),
+    ]);
+  } catch (err) {
+    // 请求阶段的计时器覆盖整个请求，会在读取响应体期间先一步中止连接：
+    // 此时读取抛出的是原始 AbortError，同样按超时（可重试）处理
+    if (err instanceof TranslatorError || !guard?.isTimedOut()) throw err;
+    throw createResponseReadTimeoutError();
+  } finally {
+    if (timer !== undefined) clearTimeout(timer);
+    guard?.dispose();
+  }
+}
+
+/**
+ * 释放不再读取的响应：丢弃响应体以归还底层连接，并清理请求阶段的超时计时器。
+ * 用于判定失败后不读取响应体的分支
+ */
+export function discardResponse(response: Response): void {
+  responseBodyGuards.get(response)?.dispose();
+  void response.body?.cancel().catch(() => {});
 }
 
 const LANGUAGE_LABELS: Record<string, string> = {

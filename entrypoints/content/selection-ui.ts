@@ -94,6 +94,11 @@ export class SelectionTranslatorUI {
   private mode: 'hidden' | 'icon' | 'card' = 'hidden';
   private cardState: CardState = { status: 'loading' };
   private isCurrentFavorited = false;
+  private favBtnEl: HTMLButtonElement | null = null;
+  /** 收藏状态回查序号：文本切换或手动点击收藏后自增，用于丢弃过期的回查结果 */
+  private favStateQuerySeq = 0;
+  /** 收藏写入请求防重入锁：避免连点重复写入生词本 */
+  private favActionInFlight = false;
   private requestSeq = 0;
 
   constructor(container: HTMLElement, getSettings: () => SyncStorageSchema) {
@@ -149,6 +154,7 @@ export class SelectionTranslatorUI {
     this.isCurrentFavorited = false;
     this.renderCard();
     void this.requestTranslation(text, bypassCache);
+    void this.refreshFavoritedState(text);
   }
 
   private renderTriggerIcon(): void {
@@ -194,6 +200,90 @@ export class SelectionTranslatorUI {
     });
 
     this.root.appendChild(btn);
+  }
+
+  /**
+   * 回查生词本，判断当前原文是否已收藏，避免已收藏的词仍显示「收藏」
+   */
+  private async refreshFavoritedState(text: string): Promise<void> {
+    const seq = ++this.favStateQuerySeq;
+    const message: RuntimeMessage = {
+      type: 'CHECK_VOCABULARY',
+      payload: { source: text },
+    };
+
+    let favorited = false;
+    try {
+      const response = (await chrome.runtime.sendMessage(
+        message,
+      )) as RuntimeResponse<boolean> | undefined;
+      favorited = Boolean(response?.ok && response.data);
+    } catch {
+      // 回查失败时按未收藏展示，不影响正常翻译与收藏
+      return;
+    }
+
+    // 期间已切换文本、关闭卡片或手动操作过收藏，则丢弃过期的回查结果
+    if (seq !== this.favStateQuerySeq || this.currentText !== text || this.mode !== 'card') {
+      return;
+    }
+    this.isCurrentFavorited = favorited;
+    this.updateFavoriteBtn();
+  }
+
+  private updateFavoriteBtn(): void {
+    if (!this.favBtnEl) return;
+    const uiLang = this.getSettings().general.uiLanguage ?? 'zh-CN';
+    this.favBtnEl.textContent = this.isCurrentFavorited
+      ? t('btnFavorited', uiLang)
+      : t('btnFavorite', uiLang);
+    this.favBtnEl.classList.toggle('ct-action-btn--success', this.isCurrentFavorited);
+  }
+
+  /**
+   * 切换当前选词的收藏状态。请求期间加防重入锁，避免连点重复写入；
+   * 仅当后台确认成功、且卡片仍停留在同一选词时才更新界面状态
+   */
+  private async toggleFavorite(translatedText: string): Promise<void> {
+    if (this.favActionInFlight) return;
+    this.favActionInFlight = true;
+    if (this.favBtnEl) this.favBtnEl.disabled = true;
+
+    const textAtClick = this.currentText;
+    // 手动操作收藏后，仍在途的回查结果已过期
+    this.favStateQuerySeq += 1;
+    try {
+      const wasFavorited = this.isCurrentFavorited;
+      const message: RuntimeMessage = wasFavorited
+        ? { type: 'REMOVE_VOCABULARY', payload: { source: textAtClick } }
+        : {
+            type: 'ADD_VOCABULARY',
+            payload: {
+              source: textAtClick,
+              target: translatedText,
+              sourceLang:
+                this.cardState.status === 'success' && this.cardState.result.detectedSourceLang
+                  ? this.cardState.result.detectedSourceLang
+                  : this.getSettings().general.sourceLang,
+              targetLang: this.getSettings().general.targetLang,
+              url: window.location.href,
+              title: document.title,
+            },
+          };
+      const res = (await chrome.runtime.sendMessage(message).catch(
+        () => undefined,
+      )) as RuntimeResponse<unknown> | undefined;
+
+      // 后台未确认成功时保持原状态，避免界面与生词本实际内容不一致
+      if (!res?.ok) return;
+      // 请求期间选词已变化或卡片已关闭：不再更新
+      if (this.currentText !== textAtClick || this.mode !== 'card') return;
+      this.isCurrentFavorited = !wasFavorited;
+      this.updateFavoriteBtn();
+    } finally {
+      this.favActionInFlight = false;
+      if (this.favBtnEl) this.favBtnEl.disabled = false;
+    }
   }
 
   private async requestTranslation(text: string, bypassCache: boolean): Promise<void> {
@@ -256,6 +346,7 @@ export class SelectionTranslatorUI {
   private renderCard(): void {
     this.syncTheme();
     this.root.replaceChildren();
+    this.favBtnEl = null;
     if (!this.currentAnchor) return;
 
     const settings = this.getSettings();
@@ -294,7 +385,12 @@ export class SelectionTranslatorUI {
       engineBadge.className = result.usedFallback
         ? 'ct-badge ct-badge--fallback'
         : 'ct-badge';
-      engineBadge.textContent = ENGINE_DISPLAY_NAMES[result.engineId] ?? result.engineId;
+      engineBadge.textContent =
+        result.engineId === 'baidu'
+          ? uiLang === 'en'
+            ? 'Baidu'
+            : '百度'
+          : (ENGINE_DISPLAY_NAMES[result.engineId] ?? result.engineId);
       brand.appendChild(engineBadge);
 
       if (result.fromCache) {
@@ -414,36 +510,9 @@ export class SelectionTranslatorUI {
       favBtn.textContent = this.isCurrentFavorited
         ? t('btnFavorited', uiLang)
         : t('btnFavorite', uiLang);
-      favBtn.addEventListener('click', async () => {
-        if (this.isCurrentFavorited) {
-          const msg: RuntimeMessage = {
-            type: 'REMOVE_VOCABULARY',
-            payload: { source: this.currentText },
-          };
-          await chrome.runtime.sendMessage(msg).catch(() => {});
-          this.isCurrentFavorited = false;
-        } else {
-          const msg: RuntimeMessage = {
-            type: 'ADD_VOCABULARY',
-            payload: {
-              source: this.currentText,
-              target: translatedText,
-              sourceLang:
-                this.cardState.status === 'success' && this.cardState.result.detectedSourceLang
-                  ? this.cardState.result.detectedSourceLang
-                  : settings.general.sourceLang,
-              targetLang: settings.general.targetLang,
-              url: window.location.href,
-              title: document.title,
-            },
-          };
-          await chrome.runtime.sendMessage(msg).catch(() => {});
-          this.isCurrentFavorited = true;
-        }
-        favBtn.textContent = this.isCurrentFavorited
-          ? t('btnFavorited', uiLang)
-          : t('btnFavorite', uiLang);
-        favBtn.classList.toggle('ct-action-btn--success', this.isCurrentFavorited);
+      this.favBtnEl = favBtn;
+      favBtn.addEventListener('click', () => {
+        void this.toggleFavorite(translatedText);
       });
       actions.appendChild(favBtn);
 

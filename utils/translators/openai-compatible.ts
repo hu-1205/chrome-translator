@@ -12,16 +12,19 @@ import type {
 import { DEFAULT_SYSTEM_PROMPT } from '../storage';
 import {
   TranslatorError,
+  assertAllowedEngineBaseUrl,
   buildGlossaryPromptHint,
   fetchWithTimeout,
   getLanguageLabel,
   parseRetryAfterMs,
+  readResponseBody,
 } from './base';
 
 interface OpenAIChatChoice {
   message?: {
     content?: string | null;
   };
+  finish_reason?: string | null;
 }
 
 interface OpenAIUsageResponse {
@@ -63,6 +66,73 @@ function stripMarkdownCodeFence(raw: string): string {
   return match?.[1]?.trim() ?? trimmed;
 }
 
+/**
+ * 兜底清理部分思考模型可能在内联文本中输出的 <think>...</think> 块
+ */
+function stripInlineThinkTags(raw: string): string {
+  return raw.replace(/<think>[\s\S]*?<\/think>\s*/gi, '').trim();
+}
+
+/**
+ * 根据接口地址与模型名匹配各厂商的关闭思考参数
+ */
+function buildDisableThinkingParams(
+  baseUrl: string,
+  model: string,
+): Record<string, unknown> {
+  const url = baseUrl.toLowerCase();
+  const mdl = model.toLowerCase();
+
+  // DeepSeek 思考模式默认开启，且只认自家的 thinking 开关，不认 enable_thinking
+  if (url.includes('deepseek') || mdl.startsWith('deepseek')) {
+    return { thinking: { type: 'disabled' } };
+  }
+  if (url.includes('localhost:11434') || url.includes('127.0.0.1:11434') || url.includes('ollama')) {
+    return { think: false };
+  }
+  if (url.includes('api.openai.com')) {
+    // OpenAI 仅推理系列需要（且支持）reasoning_effort，其余模型没有思考输出，不传参数
+    return /^(o1|o3|o4|gpt-5)/.test(mdl) ? { reasoning_effort: 'none' } : {};
+  }
+  if (url.includes('generativelanguage.googleapis.com') || url.includes('openrouter.ai')) {
+    return { reasoning_effort: 'none' };
+  }
+  // 其余接口（Qwen3 / GLM 系及通用中转）统一用 enable_thinking: false，
+  // 不识别该参数的接口返回 400 时会自动剥离重试
+  return { enable_thinking: false };
+}
+
+/**
+ * 判断接口报错文本是否指向「不认识本次附加的思考控制参数」：
+ * 要么直接点名了已附加的参数，要么命中通用的未知 / 不支持参数特征
+ */
+function isUnsupportedParamError(errorText: string, attachedParamKeys: string[]): boolean {
+  const text = errorText.toLowerCase();
+  if (attachedParamKeys.some((key) => text.includes(key))) return true;
+  return /unknown (?:parameter|property|field|argument)|unrecognized|unexpected (?:keyword|property|parameter|field|argument)|extra_forbidden|not supported|unsupported|not allowed|invalid_request|不允许|不支持|不合法|未知参数/.test(
+    text,
+  );
+}
+
+/** 读取响应体纯文本（响应体只能消费一次；带超时保护，读取失败时返回空串） */
+async function readResponseText(response: Response, timeoutMs: number): Promise<string> {
+  return readResponseBody(response, 'text', timeoutMs).catch(() => '');
+}
+
+/**
+ * 从错误响应体中提取说明文案：优先取 JSON 中的 error.message，
+ * 非 JSON（如网关返回的 HTML）时回退为截断后的纯文本
+ */
+function extractApiErrorMessage(rawText: string): string {
+  if (!rawText) return '';
+  try {
+    const parsed = JSON.parse(rawText) as OpenAIChatResponse;
+    return parsed.error?.message ?? '';
+  } catch {
+    return rawText.trim().slice(0, 300);
+  }
+}
+
 async function requestOpenAIChat(params: {
   engineConfig: EngineConfig;
   systemContent: string;
@@ -89,43 +159,69 @@ async function requestOpenAIChat(params: {
     });
   }
 
+  // 发起请求前校验接口地址（后台已先行校验，此处为适配器内的最后一道防线）
+  assertAllowedEngineBaseUrl(engineConfig.baseUrl, 'openai-compatible');
+
   const endpoint = buildChatCompletionsUrl(engineConfig.baseUrl);
   const model = engineConfig.model.trim() || 'gpt-4o-mini';
+  // 仅当当前接口 / 模型确实匹配到思考控制参数时，才视为本次请求附加了该参数
+  const thinkingParams =
+    engineConfig.disableThinking !== false ? buildDisableThinkingParams(endpoint, model) : {};
+  const thinkingParamKeys = Object.keys(thinkingParams);
 
-  const bodyPayload: Record<string, unknown> = {
-    model,
-    temperature: 0.2,
-    messages: [
-      { role: 'system', content: systemContent },
-      { role: 'user', content: userContent },
-    ],
+  const sendFetch = async (includeThinkingParams: boolean): Promise<Response> => {
+    const bodyPayload: Record<string, unknown> = {
+      model,
+      temperature: 0.2,
+      messages: [
+        { role: 'system', content: systemContent },
+        { role: 'user', content: userContent },
+      ],
+    };
+    if (maxTokens !== undefined && maxTokens > 0) {
+      bodyPayload.max_tokens = maxTokens;
+    }
+    if (includeThinkingParams) {
+      Object.assign(bodyPayload, thinkingParams);
+    }
+
+    return fetchWithTimeout(
+      endpoint,
+      {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${apiKey}`,
+        },
+        body: JSON.stringify(bodyPayload),
+        signal,
+      },
+      timeoutMs,
+    );
   };
-  if (maxTokens !== undefined && maxTokens > 0) {
-    bodyPayload.max_tokens = maxTokens;
+
+  let response = await sendFetch(true);
+
+  // 响应体只能读取一次：已读过的错误文本暂存于此，供下方组装错误信息时复用
+  let readErrorText: string | null = null;
+
+  // 已附加思考控制参数、但目标接口不识别该扩展字段（HTTP 400 / 422）时，剥离该参数透明重试一次
+  if (
+    !response.ok &&
+    (response.status === 400 || response.status === 422) &&
+    thinkingParamKeys.length > 0
+  ) {
+    readErrorText = await readResponseText(response, timeoutMs);
+    if (isUnsupportedParamError(readErrorText, thinkingParamKeys)) {
+      readErrorText = null;
+      response = await sendFetch(false);
+    }
   }
 
-  const response = await fetchWithTimeout(
-    endpoint,
-    {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        Authorization: `Bearer ${apiKey}`,
-      },
-      body: JSON.stringify(bodyPayload),
-      signal,
-    },
-    timeoutMs,
-  );
-
   if (!response.ok) {
-    let detail = '';
-    try {
-      const errJson = (await response.json()) as OpenAIChatResponse;
-      detail = errJson.error?.message ?? '';
-    } catch {
-      detail = await response.text().catch(() => '');
-    }
+    const detail = extractApiErrorMessage(
+      readErrorText ?? (await readResponseText(response, timeoutMs)),
+    );
 
     if (response.status === 401 || response.status === 403) {
       throw new TranslatorError({
@@ -161,8 +257,10 @@ async function requestOpenAIChat(params: {
 
   let data: OpenAIChatResponse;
   try {
-    data = (await response.json()) as OpenAIChatResponse;
-  } catch {
+    data = (await readResponseBody(response, 'json', timeoutMs)) as OpenAIChatResponse;
+  } catch (err) {
+    // 读取超时按 TIMEOUT（可重试）向上传递，其余情况视为无法解析的响应
+    if (err instanceof TranslatorError) throw err;
     throw new TranslatorError({
       code: 'INVALID_RESPONSE',
       message: '翻译接口返回了无法解析的 JSON 数据',
@@ -171,11 +269,22 @@ async function requestOpenAIChat(params: {
     });
   }
 
-  const content = data.choices?.[0]?.message?.content?.trim();
+  const rawContent = data.choices?.[0]?.message?.content?.trim() ?? '';
+  const content = stripInlineThinkTags(rawContent);
   if (!content) {
     throw new TranslatorError({
       code: 'INVALID_RESPONSE',
       message: '翻译接口未返回有效译文内容',
+      retryable: false,
+      engineId: 'openai-compatible',
+    });
+  }
+
+  // 输出达到 max_tokens 被截断：译文不完整，不能当作成功结果，否则半截译文还会写入缓存
+  if (data.choices?.[0]?.finish_reason === 'length') {
+    throw new TranslatorError({
+      code: 'INVALID_RESPONSE',
+      message: '译文超出单次输出长度上限被截断，请缩短文本后重试',
       retryable: false,
       engineId: 'openai-compatible',
     });
@@ -238,7 +347,8 @@ export const openaiCompatibleAdapter: TranslatorAdapter = {
     const sourceHint =
       sourceLang === 'auto' ? '' : `（源语言：${getLanguageLabel(sourceLang)}）`;
     const targetLabel = getLanguageLabel(targetLang);
-    const maxTokens = Math.min(2048, Math.max(256, Math.ceil(trimmed.length * 2.2)));
+    // 上限 4096：中文长段译成其他语言时 2048 不够，会把译文截断
+    const maxTokens = Math.min(4096, Math.max(256, Math.ceil(trimmed.length * 2.2)));
 
     const { content, usage } = await requestOpenAIChat({
       engineConfig,

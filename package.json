@@ -10,12 +10,18 @@
     "build:firefox": "wxt build -b firefox",
     "zip": "wxt zip",
     "typecheck": "tsc --noEmit",
+    "test": "vitest run",
+    "test:watch": "vitest",
+    "test:coverage": "vitest run --coverage",
+    "test:e2e": "playwright test",
     "postinstall": "wxt prepare"
   },
-  "dependencies": {},
   "devDependencies": {
     "@types/chrome": "^0.0.287",
+    "@vitest/coverage-v8": "^5.1.2",
+    "happy-dom": "^21.0.4",
     "typescript": "^5.7.2",
+    "vitest": "^5.1.2",
     "wxt": "^0.19.29"
   }
 }

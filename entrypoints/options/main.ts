@@ -23,6 +23,7 @@ import {
   t,
 } from '../../utils/i18n';
 import {
+  type DeepPartial,
   DEFAULT_SYNC_STORAGE,
   getCacheSettings,
   getEngineConfigs,
@@ -41,6 +42,7 @@ import type {
   EngineConnectionTestResult,
   EngineId,
   GlossaryEntry,
+  LanguageCode,
   ModifierKey,
   PageDisplayMode,
   PageLoadingStrategy,
@@ -54,6 +56,7 @@ import type {
   UsageStats,
   VocabularyEntry,
 } from '../../utils/types';
+import { resolveEngineUrlOrigin } from '../../utils/translators/base';
 import { normalizeDomain } from '../content/domain';
 
 function req<T extends HTMLElement>(id: string): T {
@@ -99,6 +102,7 @@ const descBaseUrl = req<HTMLSpanElement>('desc-base-url');
 const fieldBaseUrl = req<HTMLLabelElement>('field-base-url');
 const fieldModel = req<HTMLLabelElement>('field-model');
 const fieldSystemPrompt = req<HTMLLabelElement>('field-system-prompt');
+const fieldDisableThinking = req<HTMLDivElement>('field-disable-thinking');
 const openaiPresetBar = req<HTMLDivElement>('openai-preset-bar');
 const engAppId = req<HTMLInputElement>('eng-app-id');
 const engApiKey = req<HTMLInputElement>('eng-api-key');
@@ -107,6 +111,7 @@ const engBaseUrl = req<HTMLInputElement>('eng-base-url');
 const engModel = req<HTMLInputElement>('eng-model');
 const engConcurrency = req<HTMLInputElement>('eng-concurrency');
 const engSystemPrompt = req<HTMLTextAreaElement>('eng-system-prompt');
+const engDisableThinking = req<HTMLInputElement>('eng-disable-thinking');
 const btnTestEngine = req<HTMLButtonElement>('btn-test-engine');
 const btnGrantOrigin = req<HTMLButtonElement>('btn-grant-origin');
 const testResultEl = req<HTMLSpanElement>('test-result');
@@ -178,6 +183,59 @@ let glossary: GlossaryEntry[] = [];
 let vocabulary: VocabularyEntry[] = [];
 let editingEngineId: EngineId = 'openai-compatible';
 let saveBadgeTimer: number | null = null;
+let engineSaveTimer: number | null = null;
+let engineSaveTargetId: EngineId = editingEngineId;
+/**
+ * 本次编辑会话内用户是否亲手改过 Key 输入框：
+ * 仅此时保存才会更新 Key 的绑定域名（keyBoundOrigin），只改接口地址不会让旧 Key 跟着发往新域名。
+ * 切换引擎标签、离开设置页或导入配置后失效
+ */
+let apiKeyTouched = false;
+
+function collectEngineFormPatch(): Partial<EngineConfig> {
+  const apiKey = engApiKey.value.trim();
+  const baseUrl = engBaseUrl.value.trim();
+  const patch: Partial<EngineConfig> = {
+    appId: engAppId.value.trim(),
+    apiKey,
+    baseUrl,
+    model: engModel.value.trim(),
+    maxConcurrency: Math.max(1, Math.min(12, Number(engConcurrency.value) || 1)),
+    systemPrompt: engSystemPrompt.value,
+    disableThinking: engDisableThinking.checked,
+  };
+
+  // Key 为空时不绑定任何域名，避免空 Key 先绑定到某个地址
+  if (apiKeyTouched) {
+    patch.keyBoundOrigin = apiKey ? (resolveEngineUrlOrigin(editingEngineId, baseUrl) ?? '') : '';
+  }
+  return patch;
+}
+
+async function persistEngineForm(engineId: EngineId, patch: Partial<EngineConfig>): Promise<void> {
+  engineConfigs = await setEngineConfigs({ [engineId]: patch });
+  flashSaved(t('engineSavedLocal', getUiLang()));
+  void refreshOriginPermissionButton();
+}
+
+/**
+ * 立即落盘挂起中的引擎表单修改：切换引擎标签前调用，
+ * 避免防抖回调执行时表单已被重填成新引擎的值，导致上一个引擎的末次输入丢失
+ */
+function flushPendingEngineSave(): void {
+  if (engineSaveTimer === null) return;
+  window.clearTimeout(engineSaveTimer);
+  engineSaveTimer = null;
+  void persistEngineForm(engineSaveTargetId, collectEngineFormPatch());
+}
+
+function scheduleEngineSave(): void {
+  engineSaveTargetId = editingEngineId;
+  if (engineSaveTimer !== null) {
+    window.clearTimeout(engineSaveTimer);
+  }
+  engineSaveTimer = window.setTimeout(flushPendingEngineSave, 250);
+}
 
 function getUiLang(): UiLanguage {
   return syncSettings?.general.uiLanguage ?? 'zh-CN';
@@ -200,6 +258,32 @@ function debounce<T extends (...args: never[]) => void>(fn: T, delayMs = 300): T
     if (timer !== null) window.clearTimeout(timer);
     timer = window.setTimeout(() => fn(...args), delayMs);
   }) as T;
+}
+
+/** 本页最近一次写入 sync 后的状态快照，用于识别 storage.onChanged 中自己的写入回声 */
+let selfWrittenSyncSnapshot: string | null = null;
+
+/** 统一的 sync 写入口：记录写入后的快照，供 onChanged 判断变更是否来自本页 */
+async function writeSyncSettings(
+  patch: DeepPartial<SyncStorageSchema>,
+): Promise<SyncStorageSchema> {
+  const next = await setSyncSettings(patch);
+  selfWrittenSyncSnapshot = JSON.stringify(next);
+  return next;
+}
+
+/** 判断某项存储变更是否只是本页写入的回声（新值与本页内存状态一致） */
+function isEchoOfLocalState(newValue: unknown, localState: unknown): boolean {
+  return newValue !== undefined && JSON.stringify(newValue) === JSON.stringify(localState);
+}
+
+/** 用户正在输入的控件不回写，避免外部同步触发整页刷新时打断输入、重置光标 */
+function setValueIfNotFocused(
+  el: HTMLInputElement | HTMLTextAreaElement,
+  value: string,
+): void {
+  if (document.activeElement === el) return;
+  el.value = value;
 }
 
 function populateStaticOptions(): void {
@@ -254,7 +338,9 @@ function populateStaticOptions(): void {
     btn.dataset.engineId = eng.id;
     btn.textContent = localized.label;
     btn.addEventListener('click', () => {
+      flushPendingEngineSave();
       editingEngineId = eng.id;
+      apiKeyTouched = false;
       renderEngineEditor();
     });
     engineTabsEl.appendChild(btn);
@@ -280,20 +366,7 @@ function populateStaticOptions(): void {
       swatches.appendChild(dot);
     }
 
-    const tierBadge = document.createElement('span');
-    if (theme.tier === 'vip') {
-      tierBadge.className = 'theme-tier-badge theme-tier-badge--vip';
-      tierBadge.textContent = t('tierVip', lang);
-    } else if (theme.tier === 'limited-free') {
-      tierBadge.className = 'theme-tier-badge theme-tier-badge--limited';
-      tierBadge.textContent = t('tierLimited', lang);
-    } else {
-      tierBadge.className = 'theme-tier-badge theme-tier-badge--free';
-      tierBadge.textContent = t('tierFree', lang);
-    }
-
     headerRow.appendChild(swatches);
-    headerRow.appendChild(tierBadge);
 
     const nameEl = document.createElement('div');
     nameEl.className = 'theme-card-name';
@@ -309,7 +382,7 @@ function populateStaticOptions(): void {
 
     card.addEventListener('click', async () => {
       const nextTheme = theme.id as UiTheme;
-      syncSettings = await setSyncSettings({
+      syncSettings = await writeSyncSettings({
         general: { theme: nextTheme },
       });
       applyThemeUI(nextTheme);
@@ -332,6 +405,11 @@ function applyThemeUI(theme: UiTheme): void {
 function renderAllForms(): void {
   const lang = getUiLang();
   applyI18nToDocument(lang, 'appSettingsTitle');
+  const brandVerEl = document.querySelector<HTMLElement>('.brand-ver');
+  const manifestVer = chrome.runtime.getManifest?.().version;
+  if (brandVerEl && manifestVer) {
+    brandVerEl.textContent = `v${manifestVer}`;
+  }
   populateStaticOptions();
   const titleKey = SECTION_TITLE_KEYS[activeSection] ?? 'navGeneral';
   sectionTitleEl.textContent = t(titleKey, lang);
@@ -346,8 +424,8 @@ function renderAllForms(): void {
   optActiveEngine.value = syncSettings.general.activeEngineId;
   optFallbackEngine.value = syncSettings.general.fallbackEngineId;
 
-  // 2. 引擎
-  renderEngineEditor();
+  // 2. 引擎（整页刷新不重置 Key 的明文显示状态）
+  renderEngineEditor({ keepKeyRevealState: true });
 
   // 3. 划词
   selEnabled.checked = syncSettings.selection.enabled;
@@ -362,27 +440,32 @@ function renderAllForms(): void {
   selHoverKey.value = syncSettings.selection.hoverModifierKey ?? 'Alt';
   rowHoverKey.style.display = selHoverEnabled.checked ? 'flex' : 'none';
 
-  // 4. 整页样式与排除
+  // 4. 整页样式与排除（用户正在输入的控件不回写）
   pageDisplayMode.value = syncSettings.pageTranslate.displayMode;
   pageLoadingStrategy.value = syncSettings.pageTranslate.loadingStrategy ?? 'preload';
   pageStylePreset.value = syncSettings.pageTranslate.stylePreset;
-  pageFontScale.value = String(syncSettings.pageTranslate.fontSizeScale);
+  setValueIfNotFocused(pageFontScale, String(syncSettings.pageTranslate.fontSizeScale));
   updateStylePreview();
-  pageSkipTags.value = syncSettings.pageTranslate.skipTags.join(', ');
-  pageExcludeSelectors.value = syncSettings.pageTranslate.customExcludeSelectors.join('\n');
+  setValueIfNotFocused(pageSkipTags, syncSettings.pageTranslate.skipTags.join(', '));
+  setValueIfNotFocused(
+    pageExcludeSelectors,
+    syncSettings.pageTranslate.customExcludeSelectors.join('\n'),
+  );
 
   // 5. 站点规则
-  sitesAutoDomains.value = syncSettings.siteRules.autoTranslateDomains.join('\n');
-  sitesDisabledDomains.value = syncSettings.siteRules.disabledDomains.join('\n');
+  setValueIfNotFocused(sitesAutoDomains, syncSettings.siteRules.autoTranslateDomains.join('\n'));
+  setValueIfNotFocused(sitesDisabledDomains, syncSettings.siteRules.disabledDomains.join('\n'));
 
-  // 6. 术语表与生词本
-  renderGlossaryList();
+  // 6. 术语表与生词本（正在某一行输入时不重建术语表列表，避免焦点丢失与未保存输入被清掉）
+  if (!glossaryListEl.contains(document.activeElement)) {
+    renderGlossaryList();
+  }
   renderVocabularyList();
 
   // 7. 缓存
   cacheEnabled.checked = cacheSettings.enabled;
-  cacheTtl.value = String(cacheSettings.ttlDays);
-  cacheMaxEntries.value = String(cacheSettings.maxEntries);
+  setValueIfNotFocused(cacheTtl, String(cacheSettings.ttlDays));
+  setValueIfNotFocused(cacheMaxEntries, String(cacheSettings.maxEntries));
 }
 
 function updateStylePreview(): void {
@@ -393,7 +476,7 @@ function updateStylePreview(): void {
   stylePreviewTrans.style.fontSize = `${scale}em`;
 }
 
-function renderEngineEditor(): void {
+function renderEngineEditor(options?: { keepKeyRevealState?: boolean }): void {
   const lang = getUiLang();
   const meta = ENGINE_OPTIONS.find((e) => e.id === editingEngineId) ?? ENGINE_OPTIONS[0]!;
   const localizedMeta = getLocalizedEngineMeta(meta.id, meta, lang);
@@ -404,14 +487,18 @@ function renderEngineEditor(): void {
   });
 
   engineDescEl.textContent = localizedMeta.description;
-  engApiKey.type = 'password';
-  btnToggleKey.textContent = t('show', lang);
-  engAppId.value = cfg.appId ?? '';
-  engApiKey.value = cfg.apiKey;
-  engBaseUrl.value = cfg.baseUrl;
-  engModel.value = cfg.model;
-  engConcurrency.value = String(cfg.maxConcurrency);
-  engSystemPrompt.value = cfg.systemPrompt;
+  // 整页刷新（如其他页面改动了配置）不重置 Key 的明文显示状态
+  const keepKeyVisible = options?.keepKeyRevealState === true && engApiKey.type === 'text';
+  engApiKey.type = keepKeyVisible ? 'text' : 'password';
+  btnToggleKey.textContent = t(keepKeyVisible ? 'hide' : 'show', lang);
+  // 用户正在输入的控件不回写
+  setValueIfNotFocused(engAppId, cfg.appId ?? '');
+  setValueIfNotFocused(engApiKey, cfg.apiKey);
+  setValueIfNotFocused(engBaseUrl, cfg.baseUrl);
+  setValueIfNotFocused(engModel, cfg.model);
+  setValueIfNotFocused(engConcurrency, String(cfg.maxConcurrency));
+  setValueIfNotFocused(engSystemPrompt, cfg.systemPrompt);
+  engDisableThinking.checked = cfg.disableThinking !== false;
 
   const isMockOrBuiltin = editingEngineId === 'mock' || editingEngineId === 'chrome-builtin';
   const isBaidu = editingEngineId === 'baidu';
@@ -421,6 +508,7 @@ function renderEngineEditor(): void {
   fieldBaseUrl.style.display = isMockOrBuiltin ? 'none' : 'flex';
   fieldModel.style.display = editingEngineId === 'openai-compatible' ? 'flex' : 'none';
   fieldSystemPrompt.style.display = editingEngineId === 'openai-compatible' ? 'flex' : 'none';
+  fieldDisableThinking.style.display = editingEngineId === 'openai-compatible' ? 'flex' : 'none';
   openaiPresetBar.style.display = editingEngineId === 'openai-compatible' ? 'flex' : 'none';
 
   if (isBaidu) {
@@ -749,12 +837,225 @@ function bindNavigation(): void {
   }
 }
 
+// ==================== 配置导入校验 ====================
+// 导入文件来自外部，任何字段都不可信：只采信类型与取值合法的值，其余回退为默认值或保留本地现值
+
+function asRecord(value: unknown): Record<string, unknown> {
+  return value !== null && typeof value === 'object' && !Array.isArray(value)
+    ? (value as Record<string, unknown>)
+    : {};
+}
+
+function pickBool(value: unknown, fallback: boolean): boolean {
+  return typeof value === 'boolean' ? value : fallback;
+}
+
+function pickString(value: unknown, fallback: string): string;
+function pickString(value: unknown, fallback: string | undefined): string | undefined;
+function pickString(value: unknown, fallback: string | undefined): string | undefined {
+  return typeof value === 'string' && value.trim() ? value : fallback;
+}
+
+function pickEnum<T extends string>(value: unknown, allowed: ReadonlySet<T>, fallback: T): T {
+  return typeof value === 'string' && allowed.has(value as T) ? (value as T) : fallback;
+}
+
+function pickNumber(value: unknown, fallback: number, min: number, max: number): number;
+function pickNumber(
+  value: unknown,
+  fallback: number | undefined,
+  min: number,
+  max: number,
+): number | undefined;
+function pickNumber(
+  value: unknown,
+  fallback: number | undefined,
+  min: number,
+  max: number,
+): number | undefined {
+  return typeof value === 'number' && Number.isFinite(value)
+    ? Math.min(max, Math.max(min, value))
+    : fallback;
+}
+
+/** 字符串数组：过滤掉非字符串与空白项；不是数组时返回 undefined，由调用方决定回退值 */
+function pickStringArray(value: unknown): string[] | undefined {
+  if (!Array.isArray(value)) return undefined;
+  return value
+    .filter((item): item is string => typeof item === 'string')
+    .map((item) => item.trim())
+    .filter(Boolean);
+}
+
+const KNOWN_ENGINE_IDS = new Set<EngineId>(ENGINE_OPTIONS.map((item) => item.id));
+
+/** 校验并规范化导入的 sync 配置：缺失或非法的字段回退为默认值，站点规则缺失时保留本地现值 */
+function sanitizeImportedSync(raw: unknown, currentSiteRules: SyncStorageSchema['siteRules']): SyncStorageSchema {
+  const defaults = DEFAULT_SYNC_STORAGE;
+  const general = asRecord(asRecord(raw).general);
+  const selection = asRecord(asRecord(raw).selection);
+  const page = asRecord(asRecord(raw).pageTranslate);
+  const siteRules = asRecord(asRecord(raw).siteRules);
+
+  const validThemes = new Set<UiTheme>(['default', 'cyber', 'healing', 'strawberry', 'cream']);
+  const validUiLanguages = new Set<UiLanguage>(['zh-CN', 'en']);
+  const validTriggers = new Set<SelectionTriggerMode>(['icon', 'direct', 'modifier']);
+  const validModifiers = new Set<ModifierKey>(['Alt', 'Control', 'Shift', 'Meta']);
+  const validDisplayModes = new Set<PageDisplayMode>(['bilingual', 'replace']);
+  const validStrategies = new Set<PageLoadingStrategy>(['full', 'preload', 'viewport']);
+  const validPresets = new Set<PageStylePreset>(['subtle', 'highlight', 'underline', 'quote']);
+  const validLanguageCodes = new Set<LanguageCode>(
+    SOURCE_LANGUAGE_OPTIONS.map((item) => item.code as LanguageCode),
+  );
+
+  const toDomainList = (value: unknown, fallback: string[]): string[] =>
+    (pickStringArray(value) ?? fallback).map(normalizeDomain).filter(Boolean);
+
+  return {
+    ...defaults,
+    general: {
+      enabled: pickBool(general.enabled, defaults.general.enabled),
+      uiLanguage: pickEnum(general.uiLanguage, validUiLanguages, defaults.general.uiLanguage),
+      theme: pickEnum(general.theme, validThemes, defaults.general.theme),
+      sourceLang: pickEnum(general.sourceLang, validLanguageCodes, defaults.general.sourceLang),
+      targetLang: pickEnum(general.targetLang, validLanguageCodes, defaults.general.targetLang),
+      skipNativePage: pickBool(general.skipNativePage, defaults.general.skipNativePage),
+      activeEngineId: pickEnum(
+        general.activeEngineId,
+        KNOWN_ENGINE_IDS,
+        defaults.general.activeEngineId,
+      ),
+      fallbackEngineId: pickEnum(
+        general.fallbackEngineId,
+        KNOWN_ENGINE_IDS,
+        defaults.general.fallbackEngineId,
+      ),
+    },
+    selection: {
+      enabled: pickBool(selection.enabled, defaults.selection.enabled),
+      triggerMode: pickEnum(selection.triggerMode, validTriggers, defaults.selection.triggerMode),
+      modifierKey: pickEnum(selection.modifierKey, validModifiers, defaults.selection.modifierKey),
+      disableInEditable: pickBool(
+        selection.disableInEditable,
+        defaults.selection.disableInEditable,
+      ),
+      showTTS: pickBool(selection.showTTS, defaults.selection.showTTS),
+      autoCopyResult: pickBool(selection.autoCopyResult, defaults.selection.autoCopyResult),
+      hoverTranslateEnabled: pickBool(
+        selection.hoverTranslateEnabled,
+        defaults.selection.hoverTranslateEnabled,
+      ),
+      hoverModifierKey: pickEnum(
+        selection.hoverModifierKey,
+        validModifiers,
+        defaults.selection.hoverModifierKey,
+      ),
+    },
+    pageTranslate: {
+      displayMode: pickEnum(page.displayMode, validDisplayModes, defaults.pageTranslate.displayMode),
+      loadingStrategy: pickEnum(
+        page.loadingStrategy,
+        validStrategies,
+        defaults.pageTranslate.loadingStrategy,
+      ),
+      stylePreset: pickEnum(page.stylePreset, validPresets, defaults.pageTranslate.stylePreset),
+      fontSizeScale: pickNumber(
+        page.fontSizeScale,
+        defaults.pageTranslate.fontSizeScale,
+        0.75,
+        1.3,
+      ),
+      skipTags: (pickStringArray(page.skipTags) ?? defaults.pageTranslate.skipTags).map((tag) =>
+        tag.toLowerCase(),
+      ),
+      customExcludeSelectors:
+        pickStringArray(page.customExcludeSelectors) ??
+        defaults.pageTranslate.customExcludeSelectors,
+    },
+    siteRules: {
+      autoTranslateDomains: toDomainList(
+        siteRules.autoTranslateDomains,
+        currentSiteRules.autoTranslateDomains,
+      ),
+      disabledDomains: toDomainList(
+        siteRules.disabledDomains,
+        currentSiteRules.disabledDomains,
+      ),
+    },
+  };
+}
+
+/**
+ * 校验导入的引擎配置：仅接受白名单内的引擎与类型合法的字段，非法字段保留本地现值。
+ * apiKey / appId / keyBoundOrigin 一律不采信导入值（脱敏导出的空值会覆盖本地 Key，绑定域名可被用来把本地 Key 导向任意站点）
+ */
+function sanitizeImportedEngineConfigs(
+  raw: unknown,
+  currentConfigs: EngineConfigMap,
+): Partial<Record<EngineId, Partial<EngineConfig>>> {
+  const patch: Partial<Record<EngineId, Partial<EngineConfig>>> = {};
+  for (const [id, incoming] of Object.entries(asRecord(raw))) {
+    if (!KNOWN_ENGINE_IDS.has(id as EngineId)) continue;
+    const engineId = id as EngineId;
+    // 本地现值若因历史原因不是合法对象，按空对象处理，非法的导入值随之回退为默认值
+    const current = asRecord(currentConfigs[engineId]) as Partial<EngineConfig>;
+    const config = asRecord(incoming);
+    patch[engineId] = {
+      baseUrl: pickString(config.baseUrl, current.baseUrl),
+      model: pickString(config.model, current.model),
+      // 系统提示词允许为空字符串，只要类型是字符串就采信
+      systemPrompt:
+        typeof config.systemPrompt === 'string' ? config.systemPrompt : current.systemPrompt,
+      maxConcurrency: pickNumber(config.maxConcurrency, current.maxConcurrency, 1, 12),
+      ...(typeof config.disableThinking === 'boolean'
+        ? { disableThinking: config.disableThinking }
+        : {}),
+    };
+  }
+  return patch;
+}
+
+/** 校验导入的缓存设置：非法值保留本地现值 */
+function sanitizeImportedCacheSettings(
+  raw: unknown,
+  current: CacheSettings,
+): Partial<CacheSettings> {
+  const config = asRecord(raw);
+  return {
+    enabled: pickBool(config.enabled, current.enabled),
+    ttlDays: pickNumber(config.ttlDays, current.ttlDays, 1, 365),
+    maxEntries: pickNumber(config.maxEntries, current.maxEntries, 50, 10000),
+  };
+}
+
+/** 校验导入的术语表：逐项检查结构，缺少原文或译文的条目直接丢弃，非法 id 重新生成 */
+function sanitizeImportedGlossary(raw: unknown): GlossaryEntry[] {
+  if (!Array.isArray(raw)) return [];
+  const entries: GlossaryEntry[] = [];
+  for (const item of raw) {
+    const entry = asRecord(item);
+    const source = typeof entry.source === 'string' ? entry.source.trim() : '';
+    const target = typeof entry.target === 'string' ? entry.target.trim() : '';
+    if (!source || !target) continue;
+    entries.push({
+      id:
+        typeof entry.id === 'string' && entry.id.trim()
+          ? entry.id
+          : `gl_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
+      source,
+      target,
+      caseSensitive: entry.caseSensitive === true,
+    });
+  }
+  return entries;
+}
+
 function bindFormEvents(): void {
   // 1. 常规
   const saveGeneral = async () => {
     const prevUiLang = syncSettings.general.uiLanguage;
     const nextUiLang = optUiLang.value as UiLanguage;
-    syncSettings = await setSyncSettings({
+    syncSettings = await writeSyncSettings({
       general: {
         enabled: optEnabled.checked,
         uiLanguage: nextUiLang,
@@ -782,24 +1083,21 @@ function bindFormEvents(): void {
     optFallbackEngine,
   ].forEach((el) => el.addEventListener('change', () => void saveGeneral()));
 
-  // 2. 翻译引擎
-  const saveCurrentEngine = debounce(async () => {
-    const patch: Partial<EngineConfig> = {
-      appId: engAppId.value.trim(),
-      apiKey: engApiKey.value.trim(),
-      baseUrl: engBaseUrl.value.trim(),
-      model: engModel.value.trim(),
-      maxConcurrency: Math.max(1, Math.min(12, Number(engConcurrency.value) || 1)),
-      systemPrompt: engSystemPrompt.value,
-    };
-    engineConfigs = await setEngineConfigs({ [editingEngineId]: patch });
-    flashSaved(t('engineSavedLocal', getUiLang()));
-    void refreshOriginPermissionButton();
-  }, 250);
-
-  [engAppId, engApiKey, engBaseUrl, engModel, engConcurrency, engSystemPrompt].forEach((el) =>
-    el.addEventListener('input', saveCurrentEngine),
+  // 2. 翻译引擎：输入防抖保存；切换引擎标签前会先落盘，避免末次输入丢失
+  [engAppId, engBaseUrl, engModel, engConcurrency, engSystemPrompt].forEach((el) =>
+    el.addEventListener('input', scheduleEngineSave),
   );
+  // 亲手改过 Key 才允许更新 Key 的绑定域名
+  engApiKey.addEventListener('input', () => {
+    apiKeyTouched = true;
+    scheduleEngineSave();
+  });
+  engDisableThinking.addEventListener('change', scheduleEngineSave);
+
+  // 离开设置页即结束本次 Key 编辑会话：之后再改接口地址，已填 Key 不会自动跟随到新域名
+  document.addEventListener('visibilitychange', () => {
+    if (document.hidden) apiKeyTouched = false;
+  });
 
   openaiPresetBar.querySelectorAll<HTMLButtonElement>('.preset-chip').forEach((chip) => {
     chip.addEventListener('click', async () => {
@@ -808,9 +1106,15 @@ function bindFormEvents(): void {
       if (!baseUrl || !model) return;
       engBaseUrl.value = baseUrl;
       engModel.value = model;
-      engineConfigs = await setEngineConfigs({
-        'openai-compatible': { baseUrl, model },
-      });
+      const patch: Partial<EngineConfig> = { baseUrl, model };
+      // 同一次 Key 编辑会话内（先填 Key、后点预设）：Key 视为填给该预设接口的，绑定域名同步更新；
+      // Key 为空则清空绑定
+      if (apiKeyTouched) {
+        patch.keyBoundOrigin = engApiKey.value.trim()
+          ? (resolveEngineUrlOrigin('openai-compatible', baseUrl) ?? '')
+          : '';
+      }
+      engineConfigs = await setEngineConfigs({ 'openai-compatible': patch });
       flashSaved(t('presetApplied', getUiLang(), { name: chip.textContent?.trim() ?? model }));
       void refreshOriginPermissionButton();
     });
@@ -844,14 +1148,20 @@ function bindFormEvents(): void {
     testResultEl.className = 'test-result';
     testResultEl.textContent = t('testingConn', lang);
 
-    const override: Partial<EngineConfig> = {
-      appId: engAppId.value.trim(),
-      apiKey: engApiKey.value.trim(),
-      baseUrl: engBaseUrl.value.trim(),
-      model: engModel.value.trim(),
-      maxConcurrency: Math.max(1, Math.min(12, Number(engConcurrency.value) || 1)),
-      systemPrompt: engSystemPrompt.value,
-    };
+    const override = collectEngineFormPatch();
+    const storedConfig = engineConfigs[editingEngineId];
+
+    // 测试地址与已保存配置不同源、且 Key 未被改动过（输入框里只是已存 Key 的回显）时，
+    // 不把旧 Key 放进测试负载：后台会要求显式提供待测接口的 Key，避免旧 Key 被发往新域名
+    if (
+      !apiKeyTouched &&
+      storedConfig &&
+      override.apiKey === storedConfig.apiKey.trim() &&
+      resolveEngineUrlOrigin(editingEngineId, override.baseUrl) !==
+        resolveEngineUrlOrigin(editingEngineId, storedConfig.baseUrl)
+    ) {
+      delete override.apiKey;
+    }
 
     const msg: RuntimeMessage = {
       type: 'TEST_ENGINE_CONNECTION',
@@ -895,7 +1205,7 @@ function bindFormEvents(): void {
   const saveSelection = async () => {
     rowModifierKey.style.display = selTriggerMode.value === 'modifier' ? 'flex' : 'none';
     rowHoverKey.style.display = selHoverEnabled.checked ? 'flex' : 'none';
-    syncSettings = await setSyncSettings({
+    syncSettings = await writeSyncSettings({
       selection: {
         enabled: selEnabled.checked,
         triggerMode: selTriggerMode.value as SelectionTriggerMode,
@@ -932,7 +1242,7 @@ function bindFormEvents(): void {
       .filter(Boolean);
     const excludeSelectors = parseLinesUnique(pageExcludeSelectors.value);
 
-    syncSettings = await setSyncSettings({
+    syncSettings = await writeSyncSettings({
       pageTranslate: {
         displayMode: pageDisplayMode.value as PageDisplayMode,
         loadingStrategy: pageLoadingStrategy.value as PageLoadingStrategy,
@@ -960,7 +1270,7 @@ function bindFormEvents(): void {
 
   // 5. 站点黑白名单
   const saveSiteRules = debounce(async () => {
-    syncSettings = await setSyncSettings({
+    syncSettings = await writeSyncSettings({
       siteRules: {
         autoTranslateDomains: parseLinesUnique(sitesAutoDomains.value, normalizeDomain),
         disabledDomains: parseLinesUnique(sitesDisabledDomains.value, normalizeDomain),
@@ -996,7 +1306,11 @@ function bindFormEvents(): void {
 
   btnExportVocab.addEventListener('click', () => {
     if (vocabulary.length === 0) return;
-    const escapeCsv = (val: string) => `"${val.replace(/"/g, '""')}"`;
+    // 防公式注入：以 = + - @ 或制表 / 回车开头的单元格前置单引号，避免被表格软件当作公式执行
+    const escapeCsv = (val: string) => {
+      const safe = /^[=+\-@\t\r]/.test(val) ? `'${val}` : val;
+      return `"${safe.replace(/"/g, '""')}"`;
+    };
     const header = ['Source', 'Translation', 'SourceLang', 'TargetLang', 'URL', 'CreatedAt'];
     const rows = vocabulary.map((v) =>
       [
@@ -1021,6 +1335,13 @@ function bindFormEvents(): void {
   });
 
   btnClearVocab.addEventListener('click', async () => {
+    // 清空后不可撤销，先二次确认
+    if (vocabulary.length === 0) return;
+    const confirmed = window.confirm(
+      t('confirmClearVocab', getUiLang(), { count: vocabulary.length }),
+    );
+    if (!confirmed) return;
+
     const msg: RuntimeMessage = { type: 'CLEAR_VOCABULARY' };
     await chrome.runtime.sendMessage(msg);
     vocabulary = [];
@@ -1057,10 +1378,18 @@ function bindFormEvents(): void {
   });
 
   btnExportConfig.addEventListener('click', () => {
-    // 默认严格脱敏：剔除所有引擎的 apiKey 与 appId
-    const sanitizedEngines: Record<string, Omit<EngineConfig, 'apiKey' | 'appId'>> = {};
+    // 默认严格脱敏：剔除所有引擎的 apiKey、appId 与 Key 绑定域名
+    const sanitizedEngines: Record<
+      string,
+      Omit<EngineConfig, 'apiKey' | 'appId' | 'keyBoundOrigin'>
+    > = {};
     for (const [id, cfg] of Object.entries(engineConfigs)) {
-      const { apiKey: _strippedKey, appId: _strippedAppId, ...rest } = cfg;
+      const {
+        apiKey: _strippedKey,
+        appId: _strippedAppId,
+        keyBoundOrigin: _strippedBoundOrigin,
+        ...rest
+      } = cfg;
       sanitizedEngines[id] = rest;
     }
 
@@ -1100,103 +1429,47 @@ function bindFormEvents(): void {
     if (!file) return;
     try {
       const text = await file.text();
-      const parsed = JSON.parse(text) as {
-        sync?: Partial<SyncStorageSchema>;
-        local?: {
-          engineConfigs?: Partial<Record<EngineId, Partial<EngineConfig>>>;
-          cacheSettings?: Partial<CacheSettings>;
-          glossary?: GlossaryEntry[];
-        };
-      };
+      const parsedRoot = asRecord(JSON.parse(text) as unknown);
+      const importedSync = parsedRoot.sync;
+      const importedLocal = asRecord(parsedRoot.local);
+      let importedAnySection = false;
 
-      if (parsed.sync && typeof parsed.sync === 'object') {
-        const validThemes = new Set<UiTheme>(['default', 'cyber', 'healing', 'strawberry', 'cream']);
-        const validEngines = new Set<EngineId>([
-          'mock',
-          'openai-compatible',
-          'baidu',
-          'chrome-builtin',
-          'deepl',
-        ]);
-        const validTriggers = new Set<SelectionTriggerMode>(['icon', 'direct', 'modifier']);
-        const validModifiers = new Set<ModifierKey>(['Alt', 'Control', 'Shift', 'Meta']);
-        const validDisplayModes = new Set<PageDisplayMode>(['bilingual', 'replace']);
-        const validStrategies = new Set<PageLoadingStrategy>(['full', 'preload', 'viewport']);
-        const validPresets = new Set<PageStylePreset>(['subtle', 'highlight', 'underline', 'quote']);
-
-        const incomingGeneral = parsed.sync.general;
-        const incomingSelection = parsed.sync.selection;
-        const incomingPage = parsed.sync.pageTranslate;
-
-        syncSettings = await setSyncSettings({
-          ...DEFAULT_SYNC_STORAGE,
-          ...parsed.sync,
-          general: {
-            ...DEFAULT_SYNC_STORAGE.general,
-            ...incomingGeneral,
-            theme:
-              incomingGeneral?.theme && validThemes.has(incomingGeneral.theme)
-                ? incomingGeneral.theme
-                : DEFAULT_SYNC_STORAGE.general.theme,
-            activeEngineId:
-              incomingGeneral?.activeEngineId && validEngines.has(incomingGeneral.activeEngineId)
-                ? incomingGeneral.activeEngineId
-                : DEFAULT_SYNC_STORAGE.general.activeEngineId,
-            fallbackEngineId:
-              incomingGeneral?.fallbackEngineId &&
-              validEngines.has(incomingGeneral.fallbackEngineId)
-                ? incomingGeneral.fallbackEngineId
-                : DEFAULT_SYNC_STORAGE.general.fallbackEngineId,
-          },
-          selection: {
-            ...DEFAULT_SYNC_STORAGE.selection,
-            ...incomingSelection,
-            triggerMode:
-              incomingSelection?.triggerMode && validTriggers.has(incomingSelection.triggerMode)
-                ? incomingSelection.triggerMode
-                : DEFAULT_SYNC_STORAGE.selection.triggerMode,
-            modifierKey:
-              incomingSelection?.modifierKey && validModifiers.has(incomingSelection.modifierKey)
-                ? incomingSelection.modifierKey
-                : DEFAULT_SYNC_STORAGE.selection.modifierKey,
-          },
-          pageTranslate: {
-            ...DEFAULT_SYNC_STORAGE.pageTranslate,
-            ...incomingPage,
-            displayMode:
-              incomingPage?.displayMode && validDisplayModes.has(incomingPage.displayMode)
-                ? incomingPage.displayMode
-                : DEFAULT_SYNC_STORAGE.pageTranslate.displayMode,
-            loadingStrategy:
-              incomingPage?.loadingStrategy && validStrategies.has(incomingPage.loadingStrategy)
-                ? incomingPage.loadingStrategy
-                : DEFAULT_SYNC_STORAGE.pageTranslate.loadingStrategy,
-            stylePreset:
-              incomingPage?.stylePreset && validPresets.has(incomingPage.stylePreset)
-                ? incomingPage.stylePreset
-                : DEFAULT_SYNC_STORAGE.pageTranslate.stylePreset,
-          },
-        });
+      if (importedSync !== null && typeof importedSync === 'object') {
+        // 只采信校验通过的值；站点规则在文件中缺失或非法时保留本地现值
+        syncSettings = await writeSyncSettings(
+          sanitizeImportedSync(importedSync, syncSettings.siteRules),
+        );
+        importedAnySection = true;
       }
-      if (parsed.local?.engineConfigs) {
-        // 导入时保留本地已有 apiKey 与 appId，避免被脱敏空值覆盖
-        const safePatch: Partial<Record<EngineId, Partial<EngineConfig>>> = {};
-        for (const [id, cfg] of Object.entries(parsed.local.engineConfigs)) {
-          if (!cfg || typeof cfg !== 'object') continue;
-          const engineId = id as EngineId;
-          const { apiKey: _ignoredKey, appId: _ignoredAppId, ...rest } = cfg;
-          safePatch[engineId] = rest;
-        }
-        engineConfigs = await setEngineConfigs(safePatch);
+      if (
+        importedLocal.engineConfigs !== null &&
+        typeof importedLocal.engineConfigs === 'object'
+      ) {
+        engineConfigs = await setEngineConfigs(
+          sanitizeImportedEngineConfigs(importedLocal.engineConfigs, engineConfigs),
+        );
+        importedAnySection = true;
       }
-      if (parsed.local?.cacheSettings) {
-        cacheSettings = await setCacheSettings(parsed.local.cacheSettings);
+      if (
+        importedLocal.cacheSettings !== null &&
+        typeof importedLocal.cacheSettings === 'object'
+      ) {
+        cacheSettings = await setCacheSettings(
+          sanitizeImportedCacheSettings(importedLocal.cacheSettings, cacheSettings),
+        );
+        importedAnySection = true;
       }
-      if (Array.isArray(parsed.local?.glossary)) {
-        glossary = parsed.local.glossary;
+      if (Array.isArray(importedLocal.glossary)) {
+        glossary = sanitizeImportedGlossary(importedLocal.glossary);
         await setGlossary(glossary);
+        importedAnySection = true;
+      }
+      if (!importedAnySection) {
+        throw new Error('未找到可导入的配置');
       }
 
+      // 导入的接口地址不继承本次编辑会话的 Key 授权
+      apiKeyTouched = false;
       renderAllForms();
       dataFeedback.hidden = false;
       dataFeedback.className = 'feedback-text';
@@ -1212,19 +1485,44 @@ function bindFormEvents(): void {
   });
 
   // 监听来自 Popup 或后台的配置/用量变更，保持双端同步
-  chrome.storage.onChanged.addListener((_changes, areaName) => {
-    if (areaName === 'sync') {
-      void getSyncSettings().then((next) => {
-        syncSettings = next;
-        renderAllForms();
-        void refreshCacheStats();
-        void refreshUsageStats();
-      });
-    } else if (areaName === 'local') {
-      void refreshUsageStats();
-      void refreshVocabulary();
-    }
-  });
+  chrome.storage.onChanged.addListener(
+    (changes: Record<string, chrome.storage.StorageChange>, areaName: string) => {
+      if (areaName === 'sync') {
+        void getSyncSettings().then((next) => {
+          syncSettings = next;
+          // 本页自己写入后的回声：表单已是最新状态，不重绘（否则会打断输入、重置 Key 明文显示）
+          if (
+            selfWrittenSyncSnapshot !== null &&
+            JSON.stringify(next) === selfWrittenSyncSnapshot
+          ) {
+            return;
+          }
+          renderAllForms();
+          void refreshCacheStats();
+          void refreshUsageStats();
+        });
+      } else if (areaName === 'local') {
+        // 按实际变化的键局部刷新；新值与本页内存一致说明是本页自己的写入，无需刷新
+        if (changes.usageStats) {
+          void refreshUsageStats();
+        }
+        if (changes.vocabulary && !isEchoOfLocalState(changes.vocabulary.newValue, vocabulary)) {
+          void refreshVocabulary();
+        }
+        if (
+          changes.engineConfigs &&
+          !isEchoOfLocalState(changes.engineConfigs.newValue, engineConfigs)
+        ) {
+          void getEngineConfigs().then((next) => {
+            // 事件可能先于本页写入的返回值到达，读取后再比对一次
+            if (isEchoOfLocalState(next, engineConfigs)) return;
+            engineConfigs = next;
+            renderEngineEditor({ keepKeyRevealState: true });
+          });
+        }
+      }
+    },
+  );
 }
 
 async function init(): Promise<void> {

@@ -101,6 +101,13 @@ export interface EngineConfig {
   model: string;
   maxConcurrency: number;
   systemPrompt: string;
+  /** 关闭大模型思考/推理模式（省 Token 且大幅提速，仅 OpenAI 兼容引擎生效） */
+  disableThinking?: boolean;
+  /**
+   * apiKey 绑定的接口源（scheme + host + port）：Key 只会发往该源，
+   * 仅修改 baseUrl 而未重新输入 Key 时后台会拒绝请求，防止旧 Key 外泄。空串表示未绑定。
+   */
+  keyBoundOrigin?: string;
 }
 
 export type EngineConfigMap = Record<EngineId, EngineConfig>;
@@ -193,6 +200,7 @@ export type TranslatorErrorCode =
   | 'TIMEOUT'
   | 'NETWORK_ERROR'
   | 'INVALID_RESPONSE'
+  | 'INVALID_CONFIG'
   | 'UNSUPPORTED_ENGINE'
   | 'EMPTY_TEXT'
   | 'UNKNOWN_ERROR';
@@ -317,6 +325,12 @@ export type RuntimeMessage =
     }
   | {
       type: 'GET_VOCABULARY';
+    }
+  | {
+      type: 'CHECK_VOCABULARY';
+      payload: {
+        source: string;
+      };
     }
   | {
       type: 'ADD_VOCABULARY';
