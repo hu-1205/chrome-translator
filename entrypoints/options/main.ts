@@ -1429,7 +1429,14 @@ function bindFormEvents(): void {
     if (!file) return;
     try {
       const text = await file.text();
-      const parsedRoot = asRecord(JSON.parse(text) as unknown);
+      let parsedJson: unknown;
+      try {
+        parsedJson = JSON.parse(text) as unknown;
+      } catch {
+        // 引擎自带的 SyntaxError 文案不面向用户，换成可读的提示
+        throw new Error(t('importInvalidJson', getUiLang()));
+      }
+      const parsedRoot = asRecord(parsedJson);
       const importedSync = parsedRoot.sync;
       const importedLocal = asRecord(parsedRoot.local);
       let importedAnySection = false;

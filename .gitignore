@@ -19,3 +19,8 @@ Thumbs.db
 # Test coverage & local tool cache
 coverage/
 .mimosa/
+
+# Playwright end-to-end test artifacts
+test-results/
+playwright-report/
+blob-report/

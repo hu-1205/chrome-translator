@@ -42,6 +42,7 @@
             class="icon-btn"
             id="btn-open-options"
             data-i18n-title="openOptionsTitle"
+            data-i18n-aria="openOptionsTitle"
             title="打开完整设置页"
             aria-label="打开完整设置页"
           >
@@ -59,7 +60,7 @@
           <button type="button" class="primary-btn" id="btn-page-translate" data-i18n="btnTranslatePage">
             整页双语翻译
           </button>
-          <div class="segmented" role="group" aria-label="显示模式">
+          <div class="segmented" role="group" aria-label="显示模式" data-i18n-aria="ariaDisplayModeGroup">
             <button type="button" class="seg-btn active" data-mode="bilingual" data-i18n="modeBilingual">双语</button>
             <button type="button" class="seg-btn" data-mode="replace" data-i18n="modeReplace">仅译文</button>
           </div>
@@ -80,7 +81,12 @@
               data-tip="全量：立即翻译整页；智能渐进：预加载当前屏上下250px；滚到哪翻哪：仅翻当前窗口且停留220ms触发，最省Token。"
             >?</span>
           </span>
-          <div class="segmented segmented--sm" role="group" aria-label="整页翻译加载策略">
+          <div
+            class="segmented segmented--sm"
+            role="group"
+            aria-label="整页翻译加载策略"
+            data-i18n-aria="ariaStrategyGroup"
+          >
             <button type="button" class="seg-btn" data-strategy="full" data-i18n="strategyFullShort">
               全量
             </button>
@@ -113,12 +119,18 @@
           </button>
         </div>
         <div class="lang-row">
-          <select id="select-source-lang" class="select-input" aria-label="源语言"></select>
+          <select
+            id="select-source-lang"
+            class="select-input"
+            aria-label="源语言"
+            data-i18n-aria="ariaSourceLang"
+          ></select>
           <button
             type="button"
             class="swap-btn"
             id="btn-swap-lang"
             data-i18n-title="swapLangTitle"
+            data-i18n-aria="swapLangTitle"
             title="互换源语言与目标语言"
             aria-label="互换语言"
           >
@@ -129,7 +141,12 @@
               <path d="M21 13v2a4 4 0 0 1-4 4H3"></path>
             </svg>
           </button>
-          <select id="select-target-lang" class="select-input" aria-label="目标语言"></select>
+          <select
+            id="select-target-lang"
+            class="select-input"
+            aria-label="目标语言"
+            data-i18n-aria="ariaTargetLang"
+          ></select>
         </div>
       </section>
 

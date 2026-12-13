@@ -73,6 +73,37 @@ describe('utils/i18n', () => {
     expect(document.querySelector('span')?.getAttribute('data-tip')).toContain('API keys');
   });
 
+  it('localizes aria-label via data-i18n-aria and provides the aria keys in both languages', () => {
+    const group = document.createElement('div');
+    group.setAttribute('role', 'group');
+    group.setAttribute('aria-label', '显示模式');
+    group.setAttribute('data-i18n-aria', 'ariaDisplayModeGroup');
+    document.body.appendChild(group);
+    try {
+      applyI18nToDocument('en');
+      expect(group.getAttribute('aria-label')).toBe('Display mode');
+      applyI18nToDocument('zh-CN');
+      expect(group.getAttribute('aria-label')).toBe('显示模式');
+    } finally {
+      group.remove();
+    }
+
+    expect(t('ariaStrategyGroup', 'en')).toBe('Page translation loading strategy');
+    expect(t('ariaSourceLang', 'en')).toBe('Source language');
+    expect(t('ariaTargetLang', 'en')).toBe('Target language');
+    expect(t('ariaSettingsNav', 'en')).toBe('Settings navigation');
+    expect(t('ariaSourceLang', 'zh-CN')).toBe('源语言');
+    expect(t('ariaSettingsNav', 'zh-CN')).toBe('设置导航');
+  });
+
+  it('reports import failures with the actual reason instead of always blaming JSON', () => {
+    expect(t('importFailed', 'zh-CN', { msg: '未找到可导入的配置' })).toBe('导入失败：未找到可导入的配置');
+    expect(t('importFailed', 'en', { msg: 'No importable section' })).toBe(
+      'Import failed: No importable section',
+    );
+    expect(t('importInvalidJson', 'en')).toContain('not valid JSON');
+  });
+
   it('localizes language, engine, preset, and theme metadata', () => {
     expect(getLocalizedLanguageLabel('zh-CN', '简体中文', 'en')).toBe('Chinese (Simplified)');
     expect(

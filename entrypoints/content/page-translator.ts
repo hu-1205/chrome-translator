@@ -668,10 +668,12 @@ export class PageTranslator {
           this.dwellTimers.delete(targetEl);
         }
       } else if (res && !res.ok) {
+        // 与整页翻译的失败占位使用同一套文案
+        const uiLang = latestSettings.general.uiLanguage ?? 'zh-CN';
         this.mountTranslatedNode(
           `hover_${++this.blockSeq}`,
           { element: targetEl, text: rawText },
-          `[Error] ${res.error.message}`,
+          `${t('pageTranslateFailedPrefix', uiLang)} ${res.error.message}`,
           'error',
           latestSettings,
         );

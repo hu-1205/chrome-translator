@@ -35,7 +35,7 @@ import {
   setSyncSettings,
   setTabState,
 } from '../utils/storage';
-import { t } from '../utils/i18n';
+import { getLocalizedEngineMeta, t } from '../utils/i18n';
 import { getTranslatorAdapter, isKnownEngineId } from '../utils/translators';
 import {
   INVALID_CONFIG_KEY_ORIGIN_PREFIX,
@@ -122,6 +122,42 @@ function localizeSerializedError(
         message: 'Unexpected translation error. Please try again.',
       };
   }
+}
+
+/** 引擎显示名称（随界面语言；中文取适配器自带的名称） */
+function getLocalizedEngineName(engineId: EngineId, uiLang: UiLanguage): string {
+  const fallback = { label: getTranslatorAdapter(engineId).name, description: '' };
+  return getLocalizedEngineMeta(engineId, fallback, uiLang).label;
+}
+
+/**
+ * 当前引擎未配置凭证、自动改用内置 Mock 时的说明文案（随界面语言）
+ */
+function buildMockFallbackReason(engineId: EngineId, uiLang: UiLanguage): string {
+  if (engineId === 'baidu') {
+    return uiLang === 'en'
+      ? 'Baidu Translate APP ID or Secret Key is not set; switched to built-in Mock engine.'
+      : `${getLocalizedEngineName(engineId, uiLang)} 未配置 APP ID 或密钥，已自动切换至内置 Mock 引擎`;
+  }
+  return uiLang === 'en'
+    ? `${getLocalizedEngineName(engineId, uiLang)} API Key is not set; switched to built-in Mock engine.`
+    : `${getLocalizedEngineName(engineId, uiLang)} 未配置 API Key，已自动切换至内置 Mock 引擎`;
+}
+
+/**
+ * 主引擎失败后降级到备用引擎的说明文案（随界面语言；失败原因与引擎名一并本地化，
+ * 单条翻译与整页批量共用，保证划词卡片与页面提示一致）
+ */
+function buildEngineFallbackReason(
+  cause: SerializedTranslatorError | null,
+  fallbackEngineId: EngineId,
+  uiLang: UiLanguage,
+): string {
+  const reason = cause ? localizeSerializedError(cause, uiLang).message : '';
+  const name = getLocalizedEngineName(fallbackEngineId, uiLang);
+  return uiLang === 'en'
+    ? `Primary engine failed${reason ? ` (${reason})` : ''}; switched to ${name}`
+    : `主引擎失败${reason ? `（${reason}）` : ''}，已降级至 ${name}`;
 }
 
 const MENU_TRANSLATE_SELECTION = 'translator-menu-selection';
@@ -448,24 +484,13 @@ async function handleTranslateText(payload: {
   let usedFallback = false;
   let fallbackReason: string | undefined;
 
-  const requestedAdapter = getTranslatorAdapter(requestedEngineId);
   const requestedConfig = await getEngineConfig(requestedEngineId);
 
   // 无 Key 自动降级到 Mock，保障零配置全链路可调试
   if (!hasRequiredCredentials(requestedEngineId, requestedConfig)) {
     effectiveEngineId = 'mock';
     usedFallback = requestedEngineId !== 'mock';
-    if (uiLang === 'en') {
-      fallbackReason =
-        requestedEngineId === 'baidu'
-          ? 'Baidu Translate APP ID or Secret Key is not set; switched to built-in Mock engine.'
-          : `${requestedAdapter.id} API Key is not set; switched to built-in Mock engine.`;
-    } else {
-      fallbackReason =
-        requestedEngineId === 'baidu'
-          ? `${requestedAdapter.name} 未配置 APP ID 或密钥，已自动切换至内置 Mock 引擎`
-          : `${requestedAdapter.name} 未配置 API Key，已自动切换至内置 Mock 引擎`;
-    }
+    fallbackReason = buildMockFallbackReason(requestedEngineId, uiLang);
   }
 
   const effectiveConfig =
@@ -542,7 +567,6 @@ async function handleTranslateText(payload: {
         fallbackEngineId !== effectiveEngineId &&
         fallbackEngineId !== 'mock'
       ) {
-        const fallbackAdapter = getTranslatorAdapter(fallbackEngineId);
         const fallbackConfig = await getEngineConfig(fallbackEngineId);
         const canUseFallback = hasRequiredCredentials(fallbackEngineId, fallbackConfig);
 
@@ -563,7 +587,7 @@ async function handleTranslateText(payload: {
               engineId: fallbackEngineId,
               fromCache: false,
               usedFallback: true,
-              fallbackReason: `主引擎失败（${primaryNormalized.message}），已降级至 ${fallbackAdapter.name}`,
+              fallbackReason: buildEngineFallbackReason(primaryNormalized, fallbackEngineId, uiLang),
             };
           } catch {
             // 降级也失败时仍抛出主引擎错误，便于定位根因
@@ -619,16 +643,13 @@ async function handleTranslateBatch(
   let usedFallback = false;
   let fallbackReason: string | undefined;
 
-  const requestedAdapter = getTranslatorAdapter(requestedEngineId);
   const requestedConfig = await getEngineConfig(requestedEngineId);
 
+  // 无 Key 自动降级到 Mock（与单条路径同一套文案）
   if (!hasRequiredCredentials(requestedEngineId, requestedConfig)) {
     effectiveEngineId = 'mock';
     usedFallback = requestedEngineId !== 'mock';
-    fallbackReason =
-      requestedEngineId === 'baidu'
-        ? `${requestedAdapter.name} 未配置 APP ID 或密钥，已自动切换至内置 Mock 引擎`
-        : `${requestedAdapter.name} 未配置 API Key，已自动切换至内置 Mock 引擎`;
+    fallbackReason = buildMockFallbackReason(requestedEngineId, uiLang);
   }
 
   const effectiveConfig =
@@ -687,14 +708,19 @@ async function handleTranslateBatch(
     void recordUsageStats({ localCacheHits: batchCacheHits });
   }
 
+  // 逐条失败的文案随界面语言，与划词卡片收到的单条错误提示保持一致
+  const localizeItem = (item: BatchTranslateItemResult): BatchTranslateItemResult =>
+    item.ok || !item.error ? item : { ...item, error: localizeSerializedError(item.error, uiLang) };
+
   const buildResults = (): BatchTranslateItemResult[] =>
-    payload.items.map(
-      (item) =>
+    payload.items.map((item) =>
+      localizeItem(
         resultById.get(item.id) ?? {
           id: item.id,
           ok: false,
           error: { code: 'UNKNOWN_ERROR', message: '未获取到翻译结果', retryable: true },
         },
+      ),
     );
 
   // 发起新请求前做与单条路径相同的统一校验（引擎白名单、地址安全、Key 与接口源匹配）：
@@ -926,12 +952,7 @@ async function handleTranslateBatch(
           { skipFallback: true },
         ).catch((): BatchTranslateItemResult[] => []);
 
-        const fallbackAdapter = getTranslatorAdapter(fallbackEngineId);
-        const cause = engineFallbackCause?.message ?? '';
-        const reason =
-          uiLang === 'en'
-            ? `Primary engine failed (${cause}); switched to ${fallbackAdapter.name}`
-            : `主引擎失败（${cause}），已降级至 ${fallbackAdapter.name}`;
+        const reason = buildEngineFallbackReason(engineFallbackCause, fallbackEngineId, uiLang);
         const groupByPrimaryId = new Map(
           engineFallbackGroups.map((group) => [group.primaryId, group] as const),
         );

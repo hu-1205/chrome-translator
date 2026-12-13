@@ -123,7 +123,9 @@ function renderUI(): void {
   const localizedThemeName = themeMeta
     ? getLocalizedThemeMeta(themeMeta.id, themeMeta, uiLang).label
     : '';
+  // 无文字的图标按钮：读屏名称与悬浮提示保持一致
   btnCycleTheme.title = t('cycleThemeTitle', uiLang, { name: localizedThemeName });
+  btnCycleTheme.setAttribute('aria-label', btnCycleTheme.title);
 
   toggleEnabled.checked = currentSettings.general.enabled;
   selectEngine.value = currentSettings.general.activeEngineId;

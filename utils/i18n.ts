@@ -8,7 +8,6 @@ const ZH_CN = {
   // 品牌与通用
   appName: '小胡翻译',
   appSettingsTitle: '小胡翻译 · 设置',
-  appSubVer: 'v0.1.0',
   copy: '复制',
   copied: '已复制',
   copyFailed: '复制失败',
@@ -48,6 +47,10 @@ const ZH_CN = {
     '划词、整页与快捷查词共用当前引擎。API Key 仅存本机；未配置 Key 时自动走内置 Mock 调试。',
   btnConfigKey: '配置 Key',
   swapLangTitle: '互换源语言与目标语言',
+  ariaDisplayModeGroup: '显示模式',
+  ariaStrategyGroup: '整页翻译加载策略',
+  ariaSourceLang: '源语言',
+  ariaTargetLang: '目标语言',
   labelCurrentSite: '当前站点',
   tipCurrentSite: '按域名配置自动整页翻译或完全禁用小胡翻译，两项互斥，实时生效无需刷新。',
   unsupportedPage: '不支持此页面',
@@ -74,6 +77,7 @@ const ZH_CN = {
   navGlossary: '术语表',
   navVocabulary: '生词本',
   navData: '缓存与导入导出',
+  ariaSettingsNav: '设置导航',
   autoSaveDefault: '所有更改实时自动保存',
   autoSaved: '已自动保存',
   engineSavedLocal: '引擎配置已保存（仅存本地）',
@@ -239,7 +243,8 @@ const ZH_CN = {
   btnImportConfig: '导入配置 (JSON)',
   exportSuccess: '已导出脱敏配置 JSON（所有 API Key 与 APP ID 已自动剔除）。',
   importSuccess: '配置导入成功并已生效（原有本地 API Key 保持安全未覆盖）。',
-  importFailed: '导入失败：JSON 格式无效（{msg}）',
+  importFailed: '导入失败：{msg}',
+  importInvalidJson: '文件不是有效的 JSON，请确认选择的是本插件导出的配置文件',
 
   // Content Script（划词卡片 & 进度胶囊）
   triggerBtnTitle: '小胡翻译 · 点击翻译选中文本',
@@ -267,7 +272,6 @@ const EN: Record<I18nKey, string> = {
   // Brand & Common
   appName: 'XiaoHu Translate',
   appSettingsTitle: 'XiaoHu Translate · Settings',
-  appSubVer: 'v0.1.0',
   copy: 'Copy',
   copied: 'Copied',
   copyFailed: 'Failed',
@@ -307,6 +311,10 @@ const EN: Record<I18nKey, string> = {
     'Shared by selection, full-page, and quick lookup. API keys stay local; falls back to Mock when no key is set.',
   btnConfigKey: 'API Key',
   swapLangTitle: 'Swap source and target languages',
+  ariaDisplayModeGroup: 'Display mode',
+  ariaStrategyGroup: 'Page translation loading strategy',
+  ariaSourceLang: 'Source language',
+  ariaTargetLang: 'Target language',
   labelCurrentSite: 'Current Site',
   tipCurrentSite: 'Auto-translate or disable XiaoHu Translate on this domain. Changes apply immediately.',
   unsupportedPage: 'Unsupported page',
@@ -333,6 +341,7 @@ const EN: Record<I18nKey, string> = {
   navGlossary: 'Glossary',
   navVocabulary: 'Vocabulary',
   navData: 'Usage, Cache & Data',
+  ariaSettingsNav: 'Settings navigation',
   autoSaveDefault: 'Changes save automatically',
   autoSaved: 'Saved',
   engineSavedLocal: 'Engine config saved locally',
@@ -498,7 +507,8 @@ const EN: Record<I18nKey, string> = {
   btnImportConfig: 'Import JSON',
   exportSuccess: 'Exported sanitized JSON (all API keys & APP IDs stripped).',
   importSuccess: 'Configuration imported (existing local API keys preserved safely).',
-  importFailed: 'Import failed: invalid JSON ({msg})',
+  importFailed: 'Import failed: {msg}',
+  importInvalidJson: 'The file is not valid JSON. Make sure you selected a config file exported by this extension.',
 
   // Content Script
   triggerBtnTitle: 'XiaoHu Translate · Click to translate selection',
@@ -645,6 +655,11 @@ export function applyI18nToDocument(lang: UiLanguage, titleKey?: I18nKey): void 
   document.querySelectorAll<HTMLElement>('[data-i18n-title]').forEach((el) => {
     const key = el.dataset.i18nTitle as I18nKey | undefined;
     if (key) el.title = t(key, lang);
+  });
+
+  document.querySelectorAll<HTMLElement>('[data-i18n-aria]').forEach((el) => {
+    const key = el.dataset.i18nAria as I18nKey | undefined;
+    if (key) el.setAttribute('aria-label', t(key, lang));
   });
 
   document.querySelectorAll<HTMLElement>('[data-i18n-tip]').forEach((el) => {
