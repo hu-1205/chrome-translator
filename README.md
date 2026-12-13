@@ -37,7 +37,7 @@
 需要本机已安装 [Node.js](https://nodejs.org/)（建议 v20+）：
 
 ```bash
-git clone https://gitee.com/hu0670/chrome-translator.git
+git clone https://github.com/hu-1205/chrome-translator.git
 cd chrome-translator
 npm install
 npm run build
@@ -202,17 +202,21 @@ npm run build
 
 ```bash
 npm run typecheck   # TypeScript 严格类型检查
+npm test            # 单元与集成测试（Vitest，无需浏览器）
+npm run test:e2e    # 端到端测试：先构建扩展，再在无头 Chromium 中加载并跑通完整链路
 npm run dev         # 启动 WXT 开发模式（热更新）
 npm run build       # 生产打包（输出至 .output/chrome-mv3/）
 npm run zip         # 生成用于分发或上架的 .zip 压缩包
 ```
 
+端到端测试首次运行前需下载浏览器：`npx playwright install chromium`。想看着浏览器运行，改用 `npx playwright test --headed`。两类测试都只用内置 Mock 引擎，不需要任何接口凭据。
+
 ---
 
 ## 参与贡献
 
-- 反馈问题或提建议请前往 [Issues](https://gitee.com/hu0670/chrome-translator/issues)，附上浏览器与版本、复现步骤和相关报错截图。
-- 欢迎提交 Pull Request，提交前请运行 `npm run typecheck` 确认类型检查通过。
+- 反馈问题或提建议请前往 [Issues](https://github.com/hu-1205/chrome-translator/issues)，附上浏览器与版本、复现步骤和相关报错截图。
+- 欢迎提交 Pull Request，提交前请运行 `npm run typecheck` 与 `npm test`，确认类型检查和测试通过。
 
 ---
 
