@@ -49,6 +49,8 @@ const HARD_SKIP_TAGS = new Set([
   'select',
   'option',
   'button',
+  'time',
+  'relative-time',
   'chrome-translator-selection-ui',
 ]);
 
@@ -63,6 +65,10 @@ const HARD_SKIP_ROLES = new Set([
   'button',
   'toolbar',
   'menubar',
+  'menu',
+  'menuitem',
+  'tablist',
+  'tab',
   'spinbutton',
   'slider',
   'switch',
@@ -70,7 +76,21 @@ const HARD_SKIP_ROLES = new Set([
   'radio',
 ]);
 
-const HARD_SKIP_CLASSES = ['notranslate', 'katex', 'MathJax', 'mjx-container'];
+const HARD_SKIP_CLASSES = [
+  'notranslate',
+  'katex',
+  'MathJax',
+  'mjx-container',
+  'sr-only',
+  'sr-only-focusable',
+  'visually-hidden',
+  'screen-reader-text',
+  'screen-reader-only',
+  'assistive-text',
+  'a11y-hidden',
+  'btn',
+  'Button',
+];
 
 const BLOCK_CANDIDATE_TAGS = new Set([
   'p',
@@ -130,6 +150,10 @@ function isSkippableText(raw: string): boolean {
   // 点开头隐藏目录/配置文件或常见源码文件名（如 .github、.changeset、package.json）
   if (/^\.[a-z0-9._-]+$/i.test(text)) return true;
   if (/^[a-z0-9._-]+\.(md|json|ts|tsx|js|jsx|yml|yaml|lock|toml|txt|py|go|rs|java|css|html|sh|xml|ini|cfg)$/i.test(text)) {
+    return true;
+  }
+  // 常见无后缀仓库根目录文件名（如 LICENSE、README、Makefile、Dockerfile）
+  if (/^(LICENSE|README|CHANGELOG|CONTRIBUTING|SECURITY|NOTICE|AUTHORS|COPYING|Makefile|Dockerfile|Jenkinsfile|Procfile|Gemfile|Rakefile|Vagrantfile)$/i.test(text)) {
     return true;
   }
   // Git commit 短/长哈希
@@ -279,6 +303,23 @@ function buildPageTranslatorCss(fontSizeScale: number): string {
   border-radius: 0 6px 6px 0;
 }
 
+/* 表格单元格与短 UI 标签采用紧凑轻量样式，避免满屏灰框与粗竖线干扰排版 */
+[${TRANSLATION_NODE_ATTR}="translation"][data-translator-compact="1"] {
+  margin-top: 0.15em;
+  margin-bottom: 0.1em;
+  line-height: 1.4;
+}
+
+[${TRANSLATION_NODE_ATTR}="translation"][data-translator-compact="1"][data-translator-preset="quote"],
+[${TRANSLATION_NODE_ATTR}="translation"][data-translator-compact="1"][data-translator-preset="highlight"] {
+  border-left: none;
+  background-color: transparent;
+  padding: 0;
+  border-radius: 0;
+  color: inherit;
+  opacity: 0.72;
+}
+
 [${TRANSLATION_NODE_ATTR}="progress-pill"] {
   position: fixed;
   right: 18px;
@@ -352,7 +393,7 @@ function resolveInsertPlacement(
     style.overflow === 'clip' ||
     style.overflowY === 'hidden' ||
     style.overflowY === 'clip' ||
-    (style.webkitLineClamp !== '' && style.webkitLineClamp !== 'none');
+    (Boolean(style.webkitLineClamp) && style.webkitLineClamp !== 'none');
 
   if (!isHorizontalFlex && !isGrid && !isClipped) {
     return 'inside';
@@ -429,12 +470,60 @@ function isExcludedElement(el: Element, ctx: ExcludeContext): boolean {
   return false;
 }
 
+function isHorizontalFlexStyle(style: CSSStyleDeclaration): boolean {
+  const isFlex = style.display === 'flex' || style.display === 'inline-flex';
+  if (!isFlex) return false;
+  const dir = style.flexDirection;
+  return !dir || dir === 'row' || dir === 'row-reverse';
+}
+
+/**
+ * 判断 <nav> 是否为横向导航栏/选项卡栏（如 GitHub 的 README | License 选项卡、顶部导航条）。
+ * 纵向侧边栏抽屉（block 或 flex-direction: column）保持可翻译，横向导航条整体跳过，避免被外层 <div> 吞并成一行乱码。
+ */
+function isHorizontalNavElement(
+  el: Element,
+  styleCache: WeakMap<Element, CSSStyleDeclaration>,
+): boolean {
+  if (el.tagName.toLowerCase() !== 'nav') return false;
+  if (isHorizontalFlexStyle(getCachedStyle(el, styleCache))) return true;
+  for (const child of Array.from(el.children)) {
+    const childTag = child.tagName.toLowerCase();
+    if (childTag === 'ul' || childTag === 'ol' || childTag === 'div') {
+      if (isHorizontalFlexStyle(getCachedStyle(child, styleCache))) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
 function isVisibleElement(
   el: HTMLElement,
   styleCache: WeakMap<Element, CSSStyleDeclaration>,
 ): boolean {
   const style = getCachedStyle(el, styleCache);
-  return style.display !== 'none' && style.visibility !== 'hidden' && style.opacity !== '0';
+  if (style.display === 'none' || style.visibility === 'hidden' || style.opacity === '0') {
+    return false;
+  }
+  // 过滤屏幕阅读器专用无障碍隐藏样式（clip: rect(0,0,0,0) / clip-path: inset(50%) / 1px×1px overflow:hidden）
+  if (style.clip === 'rect(0px, 0px, 0px, 0px)' || style.clip === 'rect(0, 0, 0, 0)') {
+    return false;
+  }
+  if (typeof style.clipPath === 'string' && /^inset\(\s*(50%|100%)/i.test(style.clipPath)) {
+    return false;
+  }
+  if (
+    (style.overflow === 'hidden' || style.overflow === 'clip') &&
+    (style.position === 'absolute' || style.position === 'fixed')
+  ) {
+    const w = Number.parseFloat(style.width);
+    const h = Number.parseFloat(style.height);
+    if (Number.isFinite(w) && Number.isFinite(h) && w <= 1 && h <= 1) {
+      return false;
+    }
+  }
+  return true;
 }
 
 /**
@@ -480,6 +569,7 @@ function extractTranslatableText(
     }
 
     if (isExcludedElement(childEl, ctx)) return;
+    if (isHorizontalNavElement(childEl, styleCache)) return;
     if (childEl instanceof HTMLElement && !isVisibleElement(childEl, styleCache)) return;
 
     // <br> 记为空格：textContent 不含换行，否则「第一行<br>第二行」会粘连成「第一行第二行」
@@ -1071,6 +1161,16 @@ export class PageTranslator {
     if (/^H[1-6]$/.test(block.element.tagName)) {
       transNode.setAttribute('data-translator-heading', '1');
     }
+    const hostTag = block.element.tagName.toLowerCase();
+    const isCompactBlock =
+      hostTag === 'td' ||
+      hostTag === 'th' ||
+      hostTag === 'dt' ||
+      hostTag === 'summary' ||
+      (block.text.length < 24 && !block.text.includes('. ') && hostTag !== 'p');
+    if (isCompactBlock) {
+      transNode.setAttribute('data-translator-compact', '1');
+    }
     transNode.textContent = text;
 
     const placement = resolveInsertPlacement(block.element);
@@ -1474,7 +1574,9 @@ export class PageTranslator {
 
     let ancestor: Element | null = root;
     while (ancestor && ancestor !== document.body) {
-      if (isExcludedElement(ancestor, ctx)) return [];
+      if (isExcludedElement(ancestor, ctx) || isHorizontalNavElement(ancestor, styleCache)) {
+        return [];
+      }
       ancestor = ancestor.parentElement;
     }
 
@@ -1483,6 +1585,7 @@ export class PageTranslator {
     if (
       root !== document.body &&
       !isExcludedElement(root, ctx) &&
+      !isHorizontalNavElement(root, styleCache) &&
       BLOCK_CANDIDATE_TAGS.has(root.tagName.toLowerCase())
     ) {
       candidates.push(root);
@@ -1491,7 +1594,7 @@ export class PageTranslator {
     const walker = document.createTreeWalker(root, NodeFilter.SHOW_ELEMENT, {
       acceptNode(node) {
         const el = node as Element;
-        if (isExcludedElement(el, ctx)) {
+        if (isExcludedElement(el, ctx) || isHorizontalNavElement(el, styleCache)) {
           return NodeFilter.FILTER_REJECT;
         }
         const tag = el.tagName.toLowerCase();
@@ -1540,8 +1643,14 @@ export class PageTranslator {
         continue;
       }
 
-      // 提前过滤掉插入译文必然导致横向挤压变形的单行 Flex/Grid 工具条容器
-      if (resolveInsertPlacement(el, styleCache) === 'skip') continue;
+      // 提前过滤掉插入译文必然导致横向挤压变形的单行 Flex/Grid 工具条容器；
+      // 若其内部确有文本，则顺带标记祖先容器，防止外层 <div> 把被跳过的选项卡栏/工具条文字整条吞并后再翻成一行
+      if (resolveInsertPlacement(el, styleCache) === 'skip') {
+        if ((el.textContent ?? '').trim().length > 0) {
+          markAncestorsSelected(el);
+        }
+        continue;
+      }
 
       const text = extractTranslatableText(el, ctx, styleCache);
       if (isSkippableText(text)) continue;

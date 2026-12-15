@@ -33,25 +33,29 @@ function isModifierPressed(event: MouseEvent, key: ModifierKey): boolean {
   }
 }
 
+function getVisibleSelectionRect(selection: Selection): AnchorRect | null {
+  if (selection.rangeCount <= 0) return null;
+  if (selection.anchorNode && !selection.anchorNode.isConnected) return null;
+  const range = selection.getRangeAt(0);
+  const rect = range.getBoundingClientRect();
+  if (rect.width <= 0 && rect.height <= 0) return null;
+  return {
+    left: rect.left,
+    top: rect.top,
+    right: rect.right,
+    bottom: rect.bottom,
+    width: rect.width,
+    height: rect.height,
+  };
+}
+
 function getSelectionAnchorRect(
   selection: Selection,
   fallbackX: number,
   fallbackY: number,
 ): AnchorRect {
-  if (selection.rangeCount > 0) {
-    const range = selection.getRangeAt(0);
-    const rect = range.getBoundingClientRect();
-    if (rect.width > 0 || rect.height > 0) {
-      return {
-        left: rect.left,
-        top: rect.top,
-        right: rect.right,
-        bottom: rect.bottom,
-        width: rect.width,
-        height: rect.height,
-      };
-    }
-  }
+  const visible = getVisibleSelectionRect(selection);
+  if (visible) return visible;
   return {
     left: fallbackX,
     top: fallbackY,
@@ -82,6 +86,7 @@ export default defineContentScript({
     let lastPointerX = window.innerWidth / 2;
     let lastPointerY = 120;
     let hoverKeyPending = false;
+    let mouseUpTimer: number | null = null;
 
     const ui = await createShadowRootUi(ctx, {
       name: 'chrome-translator-selection-ui',
@@ -112,7 +117,15 @@ export default defineContentScript({
       return true;
     };
 
+    const clearMouseUpTimer = (): void => {
+      if (mouseUpTimer !== null) {
+        window.clearTimeout(mouseUpTimer);
+        mouseUpTimer = null;
+      }
+    };
+
     const onMouseDown = (event: MouseEvent) => {
+      clearMouseUpTimer();
       if (isEventInsideUi(event)) return;
       if (selectionUI?.isVisible()) {
         selectionUI.hide();
@@ -127,16 +140,25 @@ export default defineContentScript({
       if (event.button !== 0 || isEventInsideUi(event)) return;
       if (!isSelectionFeatureActive() || !selectionUI) return;
 
-      // 延迟一个微任务/短帧以确保浏览器完成选区更新
-      window.setTimeout(() => {
+      const startHref = window.location.href;
+      const targetNode = event.target as Node | null;
+      clearMouseUpTimer();
+
+      // 延迟 60ms：既确保浏览器完成选区更新，也等待 SPA 双击跳转/切换标签页完成，避免残留悬浮图标
+      mouseUpTimer = window.setTimeout(() => {
+        mouseUpTimer = null;
         if (!selectionUI || !isSelectionFeatureActive()) return;
+        // 若点击/双击已触发 SPA 路由跳转或点击元素已脱离 DOM，直接放弃弹出
+        if (window.location.href !== startHref) return;
+        if (targetNode && !targetNode.isConnected) return;
 
         const selection = window.getSelection();
         if (!selection || selection.isCollapsed) return;
+        if (selection.anchorNode && !selection.anchorNode.isConnected) return;
 
         if (settings.selection.disableInEditable) {
           if (
-            isEditableElement(event.target as Node | null) ||
+            isEditableElement(targetNode) ||
             isEditableElement(document.activeElement) ||
             isEditableElement(selection.anchorNode)
           ) {
@@ -150,7 +172,9 @@ export default defineContentScript({
         // 跳过纯空白或纯标点/数字无意义微选区（保留单个英文单词或汉字）
         if (/^[\s\p{P}\p{S}]+$/u.test(rawText)) return;
 
-        const anchor = getSelectionAnchorRect(selection, event.clientX, event.clientY);
+        // 选区已被隐藏（如 Vue keep-alive / display:none 切换标签页）时宽高为 0，不再用鼠标坐标兜底弹出
+        const anchor = getVisibleSelectionRect(selection);
+        if (!anchor) return;
         const mode = settings.selection.triggerMode;
 
         if (mode === 'icon') {
@@ -162,7 +186,22 @@ export default defineContentScript({
             selectionUI.openCardAndTranslate(rawText, anchor);
           }
         }
-      }, 10);
+      }, 60);
+    };
+
+    const onSelectionChange = () => {
+      if (!selectionUI?.isTriggerIconVisible()) return;
+      const sel = window.getSelection();
+      if (!sel || sel.isCollapsed || !sel.toString().trim() || !getVisibleSelectionRect(sel)) {
+        selectionUI.hide();
+      }
+    };
+
+    const onRouteChange = () => {
+      clearMouseUpTimer();
+      if (selectionUI?.isVisible()) {
+        selectionUI.hide();
+      }
     };
 
     const onMouseMove = (event: MouseEvent) => {
@@ -325,16 +364,23 @@ export default defineContentScript({
     document.addEventListener('mouseup', onMouseUp, true);
     document.addEventListener('keydown', onKeyDown, true);
     document.addEventListener('keyup', onKeyUp, true);
+    document.addEventListener('selectionchange', onSelectionChange);
+    window.addEventListener('hashchange', onRouteChange);
+    window.addEventListener('popstate', onRouteChange);
     chrome.runtime.onMessage.addListener(onRuntimeMessage);
     chrome.storage.onChanged.addListener(onStorageChanged);
 
     ctx.onInvalidated(() => {
+      clearMouseUpTimer();
       pageTranslator.dispose();
       document.removeEventListener('mousemove', onMouseMove);
       document.removeEventListener('mousedown', onMouseDown, true);
       document.removeEventListener('mouseup', onMouseUp, true);
       document.removeEventListener('keydown', onKeyDown, true);
       document.removeEventListener('keyup', onKeyUp, true);
+      document.removeEventListener('selectionchange', onSelectionChange);
+      window.removeEventListener('hashchange', onRouteChange);
+      window.removeEventListener('popstate', onRouteChange);
       chrome.runtime.onMessage.removeListener(onRuntimeMessage);
       chrome.storage.onChanged.removeListener(onStorageChanged);
     });

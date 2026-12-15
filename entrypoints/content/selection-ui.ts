@@ -118,6 +118,10 @@ export class SelectionTranslatorUI {
     return this.mode !== 'hidden';
   }
 
+  public isTriggerIconVisible(): boolean {
+    return this.mode === 'icon';
+  }
+
   public hide(): void {
     this.requestSeq += 1;
     this.mode = 'hidden';

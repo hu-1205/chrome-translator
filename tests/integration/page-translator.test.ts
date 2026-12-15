@@ -114,4 +114,91 @@ describe('entrypoints/content/page-translator (DOM integration)', () => {
 
     translator.dispose();
   });
+
+  it('skips sr-only / clipped hidden headings, relative-time, LICENSE filename, and .btn links while marking compact blocks', async () => {
+    document.body.innerHTML = `
+      <main>
+        <h2 class="sr-only">Folders and files</h2>
+        <h3 style="position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0px, 0px, 0px, 0px);">Stars</h3>
+        <div class="btn"><a>Add a README</a></div>
+        <div role="tablist"><a role="tab">README</a><a role="tab">GPL-3.0 license</a></div>
+        <div id="github-nav-wrap">
+          <nav>
+            <ul style="display: flex; flex-direction: row;">
+              <li><a>Overview</a></li>
+              <li><a>Security policy</a></li>
+            </ul>
+          </nav>
+        </div>
+        <table>
+          <tr>
+            <td>LICENSE</td>
+            <td id="commit-cell">Initial commit</td>
+            <td><relative-time>now</relative-time></td>
+          </tr>
+        </table>
+        <h3 id="about-heading">About</h3>
+      </main>
+    `;
+
+    const receivedTexts: string[] = [];
+    vi.spyOn(chrome.runtime, 'sendMessage').mockImplementation(async (rawMsg: unknown) => {
+      const msg = rawMsg as RuntimeMessage;
+      if (msg.type === 'SET_TAB_STATE') return { ok: true, data: msg.payload.state };
+      if (msg.type === 'TRANSLATE_BATCH') {
+        const results: BatchTranslateItemResult[] = msg.payload.items.map((item) => {
+          receivedTexts.push(item.text);
+          return {
+            id: item.id,
+            ok: true,
+            data: {
+              translatedText: `译：${item.text}`,
+              engineId: 'mock',
+              fromCache: false,
+              usedFallback: false,
+            },
+          };
+        });
+        return { ok: true, data: results };
+      }
+      return { ok: true, data: null };
+    });
+
+    const settings = createSettings({
+      pageTranslate: {
+        ...DEFAULT_SYNC_STORAGE.pageTranslate,
+        loadingStrategy: 'full',
+        stylePreset: 'quote',
+      },
+    });
+    const translator = new PageTranslator(() => settings);
+
+    await translator.translatePage({ isAutoTrigger: false });
+    await new Promise((r) => setTimeout(r, 150));
+
+    // 无障碍隐藏标题、按钮、LICENSE 文件名、relative-time 均不得被送翻
+    expect(receivedTexts).not.toContain('Folders and files');
+    expect(receivedTexts).not.toContain('Stars');
+    expect(receivedTexts).not.toContain('Add a README');
+    expect(receivedTexts).not.toContain('LICENSE');
+    expect(receivedTexts).not.toContain('now');
+    expect(receivedTexts.some((t) => t.includes('GPL-3.0 license'))).toBe(false);
+    // 外层 <div> 不得吞并内部被跳过的横向 Flex 导航栏文字
+    expect(receivedTexts.some((t) => t.includes('Security policy'))).toBe(false);
+
+    // 正常可见内容正常翻译，且表格单元格与短标题标记为紧凑样式
+    expect(receivedTexts).toContain('Initial commit');
+    expect(receivedTexts).toContain('About');
+    const commitTrans = document
+      .getElementById('commit-cell')
+      ?.querySelector('[data-translator-node="translation"]');
+    expect(commitTrans?.getAttribute('data-translator-compact')).toBe('1');
+    const aboutTrans = document
+      .getElementById('about-heading')
+      ?.querySelector('[data-translator-node="translation"]');
+    expect(aboutTrans?.getAttribute('data-translator-compact')).toBe('1');
+
+    await translator.restore();
+    translator.dispose();
+  });
 });
