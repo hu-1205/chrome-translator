@@ -25,11 +25,17 @@ export type PageStylePreset = 'subtle' | 'highlight' | 'underline' | 'quote';
 /** 整页翻译加载策略：全量 / 智能预加载 / 严格视口按需 */
 export type PageLoadingStrategy = 'full' | 'preload' | 'viewport';
 
+/** 视频外挂字幕展示模式：双语（译文在上、原文在下）/ 仅译文 / 关闭 */
+export type SubtitleDisplayMode = 'bilingual' | 'translated' | 'off';
+
 /** 界面语言 */
 export type UiLanguage = 'zh-CN' | 'en';
 
 /** 界面皮肤主题 */
 export type UiTheme = 'default' | 'cyber' | 'healing' | 'strawberry' | 'cream';
+
+/** 品牌与划词悬浮图标预设 */
+export type BrandIconPreset = 'hu' | 'fan' | 'yi' | 'custom';
 
 /** 常用语言代码（支持 auto 及自定义 ISO 639-1 / BCP-47 字符串） */
 export type LanguageCode =
@@ -51,6 +57,7 @@ export interface GeneralSettings {
   enabled: boolean;
   uiLanguage: UiLanguage;
   theme: UiTheme;
+  brandIconPreset: BrandIconPreset;
   sourceLang: LanguageCode;
   targetLang: LanguageCode;
   skipNativePage: boolean;
@@ -84,12 +91,18 @@ export interface SiteRulesSettings {
   disabledDomains: string[];
 }
 
+export interface VideoSubtitleSettings {
+  displayMode: SubtitleDisplayMode;
+}
+
 export interface SyncStorageSchema {
   schemaVersion: number;
   general: GeneralSettings;
   selection: SelectionSettings;
   pageTranslate: PageTranslateSettings;
   siteRules: SiteRulesSettings;
+  /** 视频外挂字幕偏好（v3 新增；存量配置缺失时回退默认值） */
+  videoSubtitle: VideoSubtitleSettings;
 }
 
 // ==================== chrome.storage.local ====================
@@ -174,6 +187,8 @@ export interface LocalStorageSchema {
   vocabulary: VocabularyEntry[];
   translationCache: TranslationCacheMap;
   usageStats: UsageStats;
+  /** 用户上传的自定义品牌/划词图标（128x128 Data URL，仅存 local 避免超出 sync 8KB 限制） */
+  customBrandIcon: string;
 }
 
 // ==================== chrome.storage.session ====================
@@ -203,7 +218,9 @@ export type TranslatorErrorCode =
   | 'INVALID_CONFIG'
   | 'UNSUPPORTED_ENGINE'
   | 'EMPTY_TEXT'
-  | 'UNKNOWN_ERROR';
+  | 'UNKNOWN_ERROR'
+  /** 调用方主动取消：不是失败，不重试、不降级备用引擎 */
+  | 'ABORTED';
 
 export interface SerializedTranslatorError {
   code: TranslatorErrorCode;
@@ -374,6 +391,53 @@ export interface BatchTranslateItemResult {
   data?: TranslateResultPayload;
   error?: SerializedTranslatorError;
 }
+
+// ==================== 视频字幕批量翻译长连接（Content Script → Background） ====================
+
+/**
+ * 端口名。与一次性的 TRANSLATE_BATCH 消息分开：
+ * 长连接上每批字幕一个 requestId，可以单独取消；断开端口即中止该端口上的全部在途请求
+ */
+export const PORT_SUBTITLE_BATCH = 'xht-subtitle-batch';
+
+/** Content → Background：提交一批字幕 */
+export interface SubtitleBatchTranslateRequest {
+  type: 'TRANSLATE';
+  /** 同一端口内唯一，用于对应结果与取消 */
+  requestId: string;
+  items: Array<{ id: string; text: string }>;
+  sourceLang?: LanguageCode;
+  targetLang?: LanguageCode;
+  engineId?: EngineId;
+}
+
+/** Content → Background：取消指定请求；不带 requestId 表示取消该端口上的全部在途请求 */
+export interface SubtitleBatchCancelRequest {
+  type: 'CANCEL';
+  requestId?: string;
+}
+
+export type SubtitleBatchPortRequest = SubtitleBatchTranslateRequest | SubtitleBatchCancelRequest;
+
+/** Background → Content */
+export type SubtitleBatchPortResponse =
+  | {
+      /** 整批结束：逐条结果（个别条目失败时该条 ok 为 false） */
+      type: 'RESULT';
+      requestId: string;
+      results: BatchTranslateItemResult[];
+    }
+  | {
+      /** 请求在完成前被取消（CANCEL 或端口断开） */
+      type: 'ABORTED';
+      requestId: string;
+    }
+  | {
+      /** 请求未能执行（消息不合法、并发过多等） */
+      type: 'REJECTED';
+      requestId: string;
+      error: SerializedTranslatorError;
+    };
 
 export interface CacheStats {
   entryCount: number;

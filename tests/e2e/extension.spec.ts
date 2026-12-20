@@ -19,7 +19,8 @@ test('扩展加载后写入默认配置并注册右键菜单，设置页版本�
   serviceWorker,
 }) => {
   const state = await extensionReady;
-  expect(state.schemaVersion).toBe(2);
+  // v3：新增视频字幕展示模式（videoSubtitle），存量配置缺失时回退默认
+  expect(state.schemaVersion).toBe(3);
   expect(state.menus).toEqual(['translator-menu-selection', 'translator-menu-toggle-page']);
 
   const options = await openOptions();

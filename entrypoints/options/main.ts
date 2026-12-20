@@ -7,6 +7,13 @@
  */
 
 import {
+  BRAND_ICON_OPTIONS,
+  isValidCustomIconDataUrl,
+  normalizeBrandIconPreset,
+  processUploadedIconFile,
+  renderBrandIconElement,
+} from '../../utils/brand-icon';
+import {
   ENGINE_OPTIONS,
   SOURCE_LANGUAGE_OPTIONS,
   STYLE_PRESET_OPTIONS,
@@ -26,15 +33,19 @@ import {
   type DeepPartial,
   DEFAULT_SYNC_STORAGE,
   getCacheSettings,
+  getCustomBrandIcon,
   getEngineConfigs,
   getGlossary,
   getSyncSettings,
+  normalizeSubtitleDisplayMode,
   setCacheSettings,
+  setCustomBrandIcon,
   setEngineConfigs,
   setGlossary,
   setSyncSettings,
 } from '../../utils/storage';
 import type {
+  BrandIconPreset,
   CacheSettings,
   CacheStats,
   EngineConfig,
@@ -83,7 +94,13 @@ const sectionTitleEl = req<HTMLHeadingElement>('section-title');
 const saveIndicator = req<HTMLSpanElement>('save-indicator');
 
 // 常规与语言
+const brandLogoEl = document.querySelector<HTMLElement>('.brand-logo');
 const themeGalleryEl = req<HTMLDivElement>('theme-gallery');
+const brandIconGalleryEl = req<HTMLDivElement>('brand-icon-gallery');
+const inputCustomBrandIcon = req<HTMLInputElement>('input-custom-brand-icon');
+const btnUploadBrandIcon = req<HTMLButtonElement>('btn-upload-brand-icon');
+const btnClearBrandIcon = req<HTMLButtonElement>('btn-clear-brand-icon');
+const brandIconFeedback = req<HTMLSpanElement>('brand-icon-feedback');
 const optEnabled = req<HTMLInputElement>('opt-enabled');
 const optUiLang = req<HTMLSelectElement>('opt-ui-lang');
 const optSourceLang = req<HTMLSelectElement>('opt-source-lang');
@@ -177,6 +194,7 @@ const inputImportFile = req<HTMLInputElement>('input-import-file');
 const dataFeedback = req<HTMLParagraphElement>('data-feedback');
 
 let syncSettings: SyncStorageSchema;
+let customBrandIcon = '';
 let engineConfigs: EngineConfigMap;
 let cacheSettings: CacheSettings;
 let glossary: GlossaryEntry[] = [];
@@ -402,6 +420,65 @@ function applyThemeUI(theme: UiTheme): void {
   });
 }
 
+function renderBrandIconGallery(): void {
+  const activePreset = normalizeBrandIconPreset(syncSettings?.general.brandIconPreset);
+  const hasCustom = isValidCustomIconDataUrl(customBrandIcon);
+
+  if (brandLogoEl) {
+    renderBrandIconElement(brandLogoEl, activePreset, customBrandIcon);
+  }
+  btnClearBrandIcon.hidden = !hasCustom;
+
+  brandIconGalleryEl.replaceChildren();
+  for (const option of BRAND_ICON_OPTIONS) {
+    const card = document.createElement('button');
+    card.type = 'button';
+    card.className = 'brand-icon-card';
+    card.dataset.iconPreset = option.id;
+    card.classList.toggle('active', activePreset === option.id);
+
+    const preview = document.createElement('span');
+    preview.className = 'brand-icon-preview';
+    if (option.id === 'custom') {
+      if (hasCustom) {
+        renderBrandIconElement(preview, 'custom', customBrandIcon);
+      } else {
+        preview.classList.add('brand-icon-preview--empty');
+        preview.textContent = '+';
+      }
+    } else {
+      preview.textContent = option.char ?? '胡';
+    }
+
+    const labelEl = document.createElement('div');
+    labelEl.className = 'brand-icon-label';
+    labelEl.textContent = option.label;
+
+    const descEl = document.createElement('div');
+    descEl.className = 'brand-icon-desc';
+    descEl.textContent =
+      option.id === 'custom' && !hasCustom ? '点击选择图片上传' : option.description;
+
+    card.appendChild(preview);
+    card.appendChild(labelEl);
+    card.appendChild(descEl);
+
+    card.addEventListener('click', async () => {
+      if (option.id === 'custom' && !isValidCustomIconDataUrl(customBrandIcon)) {
+        inputCustomBrandIcon.click();
+        return;
+      }
+      syncSettings = await writeSyncSettings({
+        general: { brandIconPreset: option.id as BrandIconPreset },
+      });
+      renderBrandIconGallery();
+      flashSaved(`已切换图标：${option.label}`);
+    });
+
+    brandIconGalleryEl.appendChild(card);
+  }
+}
+
 function renderAllForms(): void {
   const lang = getUiLang();
   applyI18nToDocument(lang, 'appSettingsTitle');
@@ -416,6 +493,7 @@ function renderAllForms(): void {
 
   // 1. 常规与皮肤
   applyThemeUI(syncSettings.general.theme ?? 'default');
+  renderBrandIconGallery();
   optEnabled.checked = syncSettings.general.enabled;
   optUiLang.value = syncSettings.general.uiLanguage;
   optSourceLang.value = syncSettings.general.sourceLang;
@@ -895,6 +973,7 @@ function sanitizeImportedSync(raw: unknown, currentSiteRules: SyncStorageSchema[
   const general = asRecord(asRecord(raw).general);
   const selection = asRecord(asRecord(raw).selection);
   const page = asRecord(asRecord(raw).pageTranslate);
+  const videoSubtitle = asRecord(asRecord(raw).videoSubtitle);
   const siteRules = asRecord(asRecord(raw).siteRules);
 
   const validThemes = new Set<UiTheme>(['default', 'cyber', 'healing', 'strawberry', 'cream']);
@@ -917,6 +996,9 @@ function sanitizeImportedSync(raw: unknown, currentSiteRules: SyncStorageSchema[
       enabled: pickBool(general.enabled, defaults.general.enabled),
       uiLanguage: pickEnum(general.uiLanguage, validUiLanguages, defaults.general.uiLanguage),
       theme: pickEnum(general.theme, validThemes, defaults.general.theme),
+      brandIconPreset: normalizeBrandIconPreset(
+        general.brandIconPreset ?? defaults.general.brandIconPreset,
+      ),
       sourceLang: pickEnum(general.sourceLang, validLanguageCodes, defaults.general.sourceLang),
       targetLang: pickEnum(general.targetLang, validLanguageCodes, defaults.general.targetLang),
       skipNativePage: pickBool(general.skipNativePage, defaults.general.skipNativePage),
@@ -971,6 +1053,9 @@ function sanitizeImportedSync(raw: unknown, currentSiteRules: SyncStorageSchema[
       customExcludeSelectors:
         pickStringArray(page.customExcludeSelectors) ??
         defaults.pageTranslate.customExcludeSelectors,
+    },
+    videoSubtitle: {
+      displayMode: normalizeSubtitleDisplayMode(videoSubtitle.displayMode),
     },
     siteRules: {
       autoTranslateDomains: toDomainList(
@@ -1491,6 +1576,51 @@ function bindFormEvents(): void {
     }
   });
 
+  // 品牌与划词图标上传 / 清除
+  btnUploadBrandIcon.addEventListener('click', () => {
+    inputCustomBrandIcon.value = '';
+    inputCustomBrandIcon.click();
+  });
+
+  inputCustomBrandIcon.addEventListener('change', async () => {
+    const file = inputCustomBrandIcon.files?.[0];
+    inputCustomBrandIcon.value = '';
+    if (!file) return;
+    brandIconFeedback.hidden = true;
+    try {
+      const dataUrl = await processUploadedIconFile(file, 128);
+      customBrandIcon = dataUrl;
+      await setCustomBrandIcon(dataUrl);
+      syncSettings = await writeSyncSettings({
+        general: { brandIconPreset: 'custom' },
+      });
+      renderBrandIconGallery();
+      brandIconFeedback.hidden = false;
+      brandIconFeedback.className = 'feedback-text';
+      brandIconFeedback.textContent = '自定义图标已上传并生效';
+      flashSaved('已切换自定义图标');
+    } catch (err) {
+      brandIconFeedback.hidden = false;
+      brandIconFeedback.className = 'feedback-text err';
+      brandIconFeedback.textContent = err instanceof Error ? err.message : '上传图标失败';
+    }
+  });
+
+  btnClearBrandIcon.addEventListener('click', async () => {
+    customBrandIcon = '';
+    await setCustomBrandIcon('');
+    if (syncSettings.general.brandIconPreset === 'custom') {
+      syncSettings = await writeSyncSettings({
+        general: { brandIconPreset: 'hu' },
+      });
+    }
+    renderBrandIconGallery();
+    brandIconFeedback.hidden = false;
+    brandIconFeedback.className = 'feedback-text';
+    brandIconFeedback.textContent = '已清除自定义图标并恢复默认「胡」';
+    flashSaved('已恢复默认图标');
+  });
+
   // 监听来自 Popup 或后台的配置/用量变更，保持双端同步
   chrome.storage.onChanged.addListener(
     (changes: Record<string, chrome.storage.StorageChange>, areaName: string) => {
@@ -1516,6 +1646,16 @@ function bindFormEvents(): void {
         if (changes.vocabulary && !isEchoOfLocalState(changes.vocabulary.newValue, vocabulary)) {
           void refreshVocabulary();
         }
+        if (changes.customBrandIcon) {
+          const nextIcon =
+            typeof changes.customBrandIcon.newValue === 'string'
+              ? changes.customBrandIcon.newValue
+              : '';
+          if (nextIcon !== customBrandIcon) {
+            customBrandIcon = nextIcon;
+            renderBrandIconGallery();
+          }
+        }
         if (
           changes.engineConfigs &&
           !isEchoOfLocalState(changes.engineConfigs.newValue, engineConfigs)
@@ -1533,11 +1673,12 @@ function bindFormEvents(): void {
 }
 
 async function init(): Promise<void> {
-  [syncSettings, engineConfigs, cacheSettings, glossary] = await Promise.all([
+  [syncSettings, engineConfigs, cacheSettings, glossary, customBrandIcon] = await Promise.all([
     getSyncSettings(),
     getEngineConfigs(),
     getCacheSettings(),
     getGlossary(),
+    getCustomBrandIcon(),
   ]);
   bindNavigation();
   bindFormEvents();

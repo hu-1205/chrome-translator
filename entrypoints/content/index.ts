@@ -6,15 +6,19 @@
  */
 
 import './style.css';
-import { DEFAULT_SYNC_STORAGE, getSyncSettings } from '../../utils/storage';
+import { DEFAULT_SYNC_STORAGE, getCustomBrandIcon, getSyncSettings } from '../../utils/storage';
 import type {
   ContentCommandMessage,
   ModifierKey,
   SyncStorageSchema,
 } from '../../utils/types';
 import { isDomainInList, isEditableElement } from './domain';
+import { isBlockAlreadyTargetLanguage } from './language-detect';
 import { PageTranslator } from './page-translator';
 import { type AnchorRect, SelectionTranslatorUI } from './selection-ui';
+import { getSubtitleAdapter } from './subtitle/adapters';
+import { SubtitleController } from './subtitle/controller';
+import type { ISubtitleAdapter } from './subtitle/types';
 
 const MAX_SELECTION_LENGTH = 5000;
 
@@ -30,6 +34,15 @@ function isModifierPressed(event: MouseEvent, key: ModifierKey): boolean {
       return event.metaKey;
     default:
       return false;
+  }
+}
+
+/** 当前页面对应的视频字幕适配器；非视频站点或地址无法解析时返回 null */
+function resolveSubtitleAdapter(): ISubtitleAdapter | null {
+  try {
+    return getSubtitleAdapter(new URL(window.location.href));
+  } catch {
+    return null;
   }
 }
 
@@ -75,14 +88,37 @@ export default defineContentScript({
     if (!document.body) return;
 
     let settings: SyncStorageSchema = DEFAULT_SYNC_STORAGE;
+    let customBrandIcon = '';
     try {
-      settings = await getSyncSettings();
+      [settings, customBrandIcon] = await Promise.all([
+        getSyncSettings(),
+        getCustomBrandIcon(),
+      ]);
     } catch {
       // 兜底使用默认配置
     }
 
     let selectionUI: SelectionTranslatorUI | null = null;
     const pageTranslator = new PageTranslator(() => settings);
+
+    // 视频外挂字幕：只在已注册的视频站点创建（见 subtitle/adapters），其他站点没有任何开销
+    const subtitleAdapter = resolveSubtitleAdapter();
+    const subtitleController = subtitleAdapter
+      ? new SubtitleController({ adapter: subtitleAdapter, getSettings: () => settings })
+      : null;
+    /** 随全局开关、站点黑名单与翻译设置（源 / 目标语言、引擎）变化启停或重排字幕翻译 */
+    const syncSubtitleController = (): void => {
+      if (!subtitleController) return;
+      const siteDisabled =
+        !settings.general.enabled ||
+        isDomainInList(window.location.hostname, settings.siteRules.disabledDomains);
+      if (siteDisabled) subtitleController.stop();
+      else {
+        subtitleController.start();
+        // 重复调用无副作用：只有语言或引擎真的变了才会取消在途翻译并重新安排
+        subtitleController.syncSettings();
+      }
+    };
     let lastPointerX = window.innerWidth / 2;
     let lastPointerY = 120;
     let hoverKeyPending = false;
@@ -93,7 +129,11 @@ export default defineContentScript({
       position: 'inline',
       anchor: 'body',
       onMount(container) {
-        selectionUI = new SelectionTranslatorUI(container, () => settings);
+        selectionUI = new SelectionTranslatorUI(
+          container,
+          () => settings,
+          () => customBrandIcon,
+        );
         return selectionUI;
       },
       onRemove(instance) {
@@ -178,6 +218,21 @@ export default defineContentScript({
         const mode = settings.selection.triggerMode;
 
         if (mode === 'icon') {
+          const anchorEl =
+            selection.anchorNode instanceof Element
+              ? selection.anchorNode
+              : selection.anchorNode?.parentElement ?? undefined;
+          // 选中的文本本身就是目标语言时不弹出悬浮图标（修饰键/直接翻译/右键菜单仍保留）
+          if (
+            isBlockAlreadyTargetLanguage(
+              rawText,
+              settings.general.targetLang,
+              settings.general.sourceLang,
+              anchorEl,
+            )
+          ) {
+            return;
+          }
           selectionUI.showTriggerIcon(rawText, anchor);
         } else if (mode === 'direct') {
           selectionUI.openCardAndTranslate(rawText, anchor);
@@ -313,13 +368,22 @@ export default defineContentScript({
     };
 
     const onStorageChanged = (
-      _changes: Record<string, chrome.storage.StorageChange>,
+      changes: Record<string, chrome.storage.StorageChange>,
       areaName: string,
     ) => {
+      if (areaName === 'local' && changes.customBrandIcon) {
+        customBrandIcon =
+          typeof changes.customBrandIcon.newValue === 'string'
+            ? changes.customBrandIcon.newValue
+            : '';
+        selectionUI?.syncTheme();
+        return;
+      }
       if (areaName !== 'sync') return;
       void getSyncSettings().then((next) => {
         settings = next;
         selectionUI?.syncTheme();
+        syncSubtitleController();
         const siteDisabled =
           !next.general.enabled ||
           isDomainInList(window.location.hostname, next.siteRules.disabledDomains);
@@ -357,7 +421,11 @@ export default defineContentScript({
       isDomainInList(window.location.hostname, settings.siteRules.autoTranslateDomains)
     ) {
       void pageTranslator.translatePage({ isAutoTrigger: true });
+    } else {
+      void pageTranslator.clearSessionState();
     }
+
+    syncSubtitleController();
 
     document.addEventListener('mousemove', onMouseMove, { passive: true });
     document.addEventListener('mousedown', onMouseDown, true);
@@ -373,6 +441,7 @@ export default defineContentScript({
     ctx.onInvalidated(() => {
       clearMouseUpTimer();
       pageTranslator.dispose();
+      subtitleController?.dispose();
       document.removeEventListener('mousemove', onMouseMove);
       document.removeEventListener('mousedown', onMouseDown, true);
       document.removeEventListener('mouseup', onMouseUp, true);

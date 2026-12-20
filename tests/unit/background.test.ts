@@ -232,5 +232,43 @@ describe('entrypoints/background', () => {
         expect(res.data.sampleOutput).toContain('Hello, world!');
       }
     });
+
+    it('clears tab translation state when a tab navigates to a new page (status=loading)', async () => {
+      await chromeMock.dispatchRuntimeMessage(
+        {
+          type: 'SET_TAB_STATE',
+          payload: {
+            state: {
+              isTranslated: true,
+              displayMode: 'bilingual',
+              targetLang: 'zh-CN',
+              engineId: 'mock',
+            },
+          },
+        },
+        { tab: { id: 12 } as chrome.tabs.Tab, url: 'https://www.nhk.or.jp/' },
+      );
+
+      const before = await chromeMock.dispatchRuntimeMessage<RuntimeResponse<{ isTranslated: boolean } | null>>({
+        type: 'GET_TAB_STATE',
+        payload: { tabId: 12 },
+      });
+      expect(before.ok && before.data?.isTranslated).toBe(true);
+
+      const onUpdated = chrome.tabs.onUpdated as unknown as {
+        dispatch: (tabId: number, changeInfo: chrome.tabs.TabChangeInfo, tab: chrome.tabs.Tab) => void;
+      };
+      onUpdated.dispatch(12, { status: 'loading' }, { id: 12 } as chrome.tabs.Tab);
+      await new Promise((r) => setTimeout(r, 20));
+
+      const after = await chromeMock.dispatchRuntimeMessage<RuntimeResponse<{ isTranslated: boolean } | null>>({
+        type: 'GET_TAB_STATE',
+        payload: { tabId: 12 },
+      });
+      expect(after.ok).toBe(true);
+      if (after.ok) {
+        expect(after.data).toBeNull();
+      }
+    });
   });
 });

@@ -21,6 +21,10 @@ import type {
   SyncStorageSchema,
 } from '../../utils/types';
 import { isDomainInList } from './domain';
+import {
+  isBlockAlreadyTargetLanguage,
+  isPageAlreadyTargetLanguage,
+} from './language-detect';
 
 const STYLE_ELEMENT_ATTR = 'data-translator-style';
 const TRANSLATION_NODE_ATTR = 'data-translator-node';
@@ -52,6 +56,9 @@ const HARD_SKIP_TAGS = new Set([
   'time',
   'relative-time',
   'chrome-translator-selection-ui',
+  // 视频外挂字幕的浮层与控制栏开关（自带译文，整页翻译不要碰）
+  'xht-subtitle-overlay',
+  'xht-subtitle-control',
 ]);
 
 const INLINE_CODE_TAGS = new Set(['code', 'kbd', 'var', 'samp']);
@@ -181,55 +188,6 @@ function isRedundantTranslation(source: string, translated: string): boolean {
   const a = clean(source);
   const b = clean(translated);
   return a.length > 0 && a === b;
-}
-
-/**
- * 判断单段文本是否本身已是目标语言，避免把原本就是中文的段落/标签送去大模型重翻烧 Token
- */
-function isBlockAlreadyTargetLanguage(text: string, targetLang: LanguageCode): boolean {
-  const cjkCount = (text.match(/[\u4e00-\u9fff]/g) ?? []).length;
-  const latinWords = text.match(/[A-Za-z]{2,}/g) ?? [];
-
-  if (targetLang === 'zh-CN' || targetLang === 'zh-TW') {
-    if (cjkCount === 0) return false;
-    // 纯中文或仅夹杂少量专有英文词（如 "3周前"、"用 AI 写代码"）直接跳过
-    if (latinWords.length <= 2) return true;
-    const nonSpaceLen = text.replace(/\s+/g, '').length || 1;
-    // 中文占比 >= 45% 且不含连续 4 个以上英文单词组成的英文长句
-    if (cjkCount / nonSpaceLen >= 0.45 && !/[A-Za-z]+(?:\s+[A-Za-z]+){3,}/.test(text)) {
-      return true;
-    }
-    return false;
-  }
-
-  if (targetLang === 'en') {
-    // 目标为英文时，若无中日韩等非拉丁字符且包含英文词，跳过
-    if (cjkCount === 0 && !/[\u3040-\u30ff\uac00-\ud7af\u0400-\u04ff]/.test(text) && latinWords.length > 0) {
-      return true;
-    }
-  }
-  return false;
-}
-
-/**
- * 简单判断页面主体语言是否已与目标语言一致（用于 skipNativePage）
- */
-function isPageAlreadyTargetLanguage(targetLang: LanguageCode): boolean {
-  const sample = (document.body?.innerText ?? '').slice(0, 1500).trim();
-  if (sample.length < 30) return false;
-
-  const cjkMatches = sample.match(/[\u4e00-\u9fff]/g);
-  const cjkRatio = (cjkMatches?.length ?? 0) / sample.length;
-
-  if (targetLang === 'zh-CN' || targetLang === 'zh-TW') {
-    return cjkRatio >= 0.35;
-  }
-  if (targetLang === 'en') {
-    const latinMatches = sample.match(/[A-Za-z]/g);
-    const latinRatio = (latinMatches?.length ?? 0) / sample.length;
-    return latinRatio >= 0.65 && cjkRatio < 0.05;
-  }
-  return false;
 }
 
 function buildPageTranslatorCss(fontSizeScale: number): string {
@@ -631,6 +589,11 @@ export class PageTranslator {
     return this.isTranslated;
   }
 
+  /** 新页面加载且未触发自动翻译时，清理同一标签页上一页遗留的翻译状态 */
+  public async clearSessionState(): Promise<void> {
+    await this.syncSessionState(null);
+  }
+
   /**
    * 悬停单段精准翻译（最省 Token）：
    * - 若鼠标所指段落已有译文，则移除该段译文（一键开关）
@@ -692,7 +655,7 @@ export class PageTranslator {
     if (
       !rawText ||
       rawText.length > MAX_BLOCK_TEXT_LENGTH ||
-      isBlockAlreadyTargetLanguage(rawText, settings.general.targetLang)
+      isBlockAlreadyTargetLanguage(rawText, settings.general.targetLang, settings.general.sourceLang, targetEl)
     ) {
       return;
     }
@@ -798,7 +761,7 @@ export class PageTranslator {
     if (
       options?.isAutoTrigger &&
       settings.general.skipNativePage &&
-      isPageAlreadyTargetLanguage(settings.general.targetLang)
+      isPageAlreadyTargetLanguage(settings.general.targetLang, settings.general.sourceLang)
     ) {
       return;
     }
@@ -1655,7 +1618,7 @@ export class PageTranslator {
       const text = extractTranslatableText(el, ctx, styleCache);
       if (isSkippableText(text)) continue;
       if (text.length > MAX_BLOCK_TEXT_LENGTH) continue;
-      if (isBlockAlreadyTargetLanguage(text, settings.general.targetLang)) continue;
+      if (isBlockAlreadyTargetLanguage(text, settings.general.targetLang, settings.general.sourceLang, el)) continue;
 
       results.push({ element: el, text });
       markAncestorsSelected(el);

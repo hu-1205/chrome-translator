@@ -63,6 +63,89 @@ body {
   justify-content: center;
   box-shadow: 0 6px 16px rgba(15, 118, 110, 0.24);
   flex-shrink: 0;
+  overflow: hidden;
+}
+
+.brand-logo .brand-custom-img,
+.brand-icon-preview .brand-custom-img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+  border-radius: inherit;
+  pointer-events: none;
+}
+
+/* ==================== 品牌与划词图标画廊 ==================== */
+.brand-icon-gallery {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(150px, 1fr));
+  gap: 12px;
+}
+
+.brand-icon-card {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 8px;
+  padding: 14px 12px;
+  border-radius: 12px;
+  border: 1.5px solid var(--border);
+  background: var(--bg-card);
+  cursor: pointer;
+  text-align: center;
+  transition: border-color 0.16s ease, box-shadow 0.16s ease, transform 0.14s ease;
+}
+
+.brand-icon-card:hover {
+  border-color: var(--brand-end);
+  transform: translateY(-1px);
+}
+
+.brand-icon-card.active {
+  border-color: var(--brand-end);
+  box-shadow: 0 0 0 3px rgba(37, 99, 235, 0.14);
+}
+
+.brand-icon-preview {
+  width: 42px;
+  height: 42px;
+  border-radius: 12px;
+  background: linear-gradient(135deg, var(--brand-start), var(--brand-end));
+  color: #ffffff;
+  font-size: 20px;
+  font-weight: 700;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  box-shadow: 0 4px 12px rgba(15, 118, 110, 0.22);
+  overflow: hidden;
+}
+
+.brand-icon-preview--empty {
+  background: #f1f5f9;
+  color: var(--text-sub);
+  border: 1.5px dashed var(--border);
+  box-shadow: none;
+  font-size: 18px;
+}
+
+.brand-icon-label {
+  font-size: 13.5px;
+  font-weight: 600;
+  color: var(--text-main);
+}
+
+.brand-icon-desc {
+  font-size: 11.5px;
+  color: var(--text-sub);
+}
+
+.brand-icon-upload-bar {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
 }
 
 .brand-name {

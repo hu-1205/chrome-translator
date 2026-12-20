@@ -16,16 +16,23 @@ import type {
   LanguageCode,
   LocalStorageSchema,
   SessionStorageSchema,
+  SubtitleDisplayMode,
   SyncStorageSchema,
   TabTranslationState,
   TranslationCacheEntry,
   TranslationCacheMap,
   UsageBucket,
   UsageStats,
+  VideoSubtitleSettings,
   VocabularyEntry,
 } from './types';
 
-export const CURRENT_SCHEMA_VERSION = 2;
+/**
+ * 当前 sync 配置的版本：
+ * - v2：默认跳过列表移除 nav；
+ * - v3：新增视频外挂字幕偏好 videoSubtitle（缺失时由默认值补齐，旧配置无感）
+ */
+export const CURRENT_SCHEMA_VERSION = 3;
 
 export const DEFAULT_SYSTEM_PROMPT =
   '你是一名专业翻译助手。请将用户提供的原文准确、自然、流畅地翻译为目标语言。仅输出译文内容，不要添加任何解释、引号或额外说明；保留专有名词、代码标识符与原始换行结构。';
@@ -54,6 +61,7 @@ export const DEFAULT_SYNC_STORAGE: SyncStorageSchema = {
     enabled: true,
     uiLanguage: 'zh-CN',
     theme: 'default',
+    brandIconPreset: 'hu',
     sourceLang: 'auto',
     targetLang: 'zh-CN',
     skipNativePage: true,
@@ -82,7 +90,25 @@ export const DEFAULT_SYNC_STORAGE: SyncStorageSchema = {
     autoTranslateDomains: [],
     disabledDomains: [],
   },
+  videoSubtitle: {
+    displayMode: 'bilingual',
+  },
 };
+
+const DEFAULT_VIDEO_SUBTITLE: VideoSubtitleSettings = DEFAULT_SYNC_STORAGE.videoSubtitle;
+
+const SUBTITLE_DISPLAY_MODES: ReadonlySet<string> = new Set<SubtitleDisplayMode>([
+  'bilingual',
+  'translated',
+  'off',
+]);
+
+/** 校验视频字幕展示模式：缺失或不合法的值（被篡改的 sync 数据、导入的旧配置）一律回退为双语 */
+export function normalizeSubtitleDisplayMode(value: unknown): SubtitleDisplayMode {
+  return typeof value === 'string' && SUBTITLE_DISPLAY_MODES.has(value)
+    ? (value as SubtitleDisplayMode)
+    : DEFAULT_VIDEO_SUBTITLE.displayMode;
+}
 
 export const DEFAULT_ENGINE_CONFIGS: EngineConfigMap = {
   mock: {
@@ -163,6 +189,7 @@ export const DEFAULT_LOCAL_STORAGE: LocalStorageSchema = {
   vocabulary: [],
   translationCache: {},
   usageStats: createDefaultUsageStats(),
+  customBrandIcon: '',
 };
 
 export const DEFAULT_SESSION_STORAGE: SessionStorageSchema = {
@@ -237,6 +264,12 @@ function migrateSyncSettings(raw: Partial<SyncStorageSchema>): SyncStorageSchema
       (tag) => tag.trim().toLowerCase() !== 'nav',
     );
   }
+  // v3 迁移：videoSubtitle 缺失时 deepMerge 已补上默认值；这里再校正类型不对或取值非法的情况，
+  // 并丢弃多余字段，调用方拿到的永远是合法的 { displayMode }
+  const videoSubtitle = merged.videoSubtitle as VideoSubtitleSettings | undefined;
+  merged.videoSubtitle = {
+    displayMode: normalizeSubtitleDisplayMode(videoSubtitle?.displayMode),
+  };
   if (merged.schemaVersion < CURRENT_SCHEMA_VERSION) {
     merged.schemaVersion = CURRENT_SCHEMA_VERSION;
   }
@@ -333,6 +366,17 @@ export async function getGlossary(): Promise<GlossaryEntry[]> {
 
 export async function setGlossary(entries: GlossaryEntry[]): Promise<void> {
   await chrome.storage.local.set({ glossary: entries });
+}
+
+// ==================== 自定义品牌/划词图标（仅存 local，不触碰 API Key） ====================
+
+export async function getCustomBrandIcon(): Promise<string> {
+  const raw = await chrome.storage.local.get('customBrandIcon');
+  return typeof raw.customBrandIcon === 'string' ? raw.customBrandIcon : '';
+}
+
+export async function setCustomBrandIcon(dataUrl: string): Promise<void> {
+  await chrome.storage.local.set({ customBrandIcon: dataUrl });
 }
 
 // ==================== 生词本 / 划词收藏 ====================

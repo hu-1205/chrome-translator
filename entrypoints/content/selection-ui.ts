@@ -6,6 +6,7 @@
  * - 所有动态文本均使用 textContent 渲染，避免 XSS
  */
 
+import { renderBrandIconElement } from '../../utils/brand-icon';
 import { t } from '../../utils/i18n';
 import type {
   EngineId,
@@ -89,6 +90,7 @@ async function copyTextToClipboard(text: string): Promise<boolean> {
 export class SelectionTranslatorUI {
   private readonly root: HTMLDivElement;
   private getSettings: () => SyncStorageSchema;
+  private getCustomIcon: () => string;
   private currentText = '';
   private currentAnchor: AnchorRect | null = null;
   private mode: 'hidden' | 'icon' | 'card' = 'hidden';
@@ -101,8 +103,13 @@ export class SelectionTranslatorUI {
   private favActionInFlight = false;
   private requestSeq = 0;
 
-  constructor(container: HTMLElement, getSettings: () => SyncStorageSchema) {
+  constructor(
+    container: HTMLElement,
+    getSettings: () => SyncStorageSchema,
+    getCustomIcon: () => string = () => '',
+  ) {
     this.getSettings = getSettings;
+    this.getCustomIcon = getCustomIcon;
     this.root = document.createElement('div');
     this.root.className = 'ct-root';
     this.syncTheme();
@@ -112,6 +119,12 @@ export class SelectionTranslatorUI {
   public syncTheme(): void {
     const theme = this.getSettings().general.theme ?? 'default';
     this.root.setAttribute('data-theme', theme);
+    if (this.mode === 'icon') {
+      const btn = this.root.querySelector<HTMLButtonElement>('.ct-trigger-btn');
+      if (btn) {
+        renderBrandIconElement(btn, this.getSettings().general.brandIconPreset, this.getCustomIcon());
+      }
+    }
   }
 
   public isVisible(): boolean {
@@ -172,7 +185,7 @@ export class SelectionTranslatorUI {
     btn.className = 'ct-trigger-btn';
     btn.title = t('triggerBtnTitle', uiLang);
     btn.setAttribute('aria-label', t('triggerBtnAria', uiLang));
-    btn.textContent = '胡';
+    renderBrandIconElement(btn, this.getSettings().general.brandIconPreset, this.getCustomIcon());
 
     const left = clamp(
       this.currentAnchor.right + TRIGGER_GAP,

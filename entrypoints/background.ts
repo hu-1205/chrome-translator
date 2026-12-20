@@ -40,11 +40,16 @@ import { getTranslatorAdapter, isKnownEngineId } from '../utils/translators';
 import {
   INVALID_CONFIG_KEY_ORIGIN_PREFIX,
   INVALID_CONFIG_TEST_ORIGIN_PREFIX,
+  TranslatorAbortError,
   TranslatorError,
   assertAllowedEngineBaseUrl,
+  awaitWithAbort,
+  isTranslatorAbortError,
   normalizeTranslatorError,
   resolveEngineUrlOrigin,
+  throwIfAborted,
 } from '../utils/translators/base';
+import { PORT_SUBTITLE_BATCH } from '../utils/types';
 import type {
   BatchTranslateItemResult,
   ContentCommandMessage,
@@ -56,9 +61,22 @@ import type {
   RuntimeMessage,
   RuntimeResponse,
   SerializedTranslatorError,
+  SubtitleBatchPortRequest,
+  SubtitleBatchPortResponse,
   TranslateResultPayload,
   UiLanguage,
 } from '../utils/types';
+
+/** 可中止翻译的调用选项：字幕批量翻译长连接会同时传入 signal 与 skipSharedCache，一次性消息都不传 */
+interface TranslateOptions {
+  /** 触发后在途请求按取消结束（ABORTED），不再产生新的请求 */
+  signal?: AbortSignal;
+  /**
+   * 不读写共享的持久化翻译缓存。视频字幕条数多、体积大，写进去会把日常划词缓存挤掉；
+   * 同批去重与飞行中请求复用不受影响
+   */
+  skipSharedCache?: boolean;
+}
 
 /**
  * 当界面语言为英文时，将后台标准化错误码映射为清晰的英文提示
@@ -115,6 +133,11 @@ function localizeSerializedError(
       return {
         ...error,
         message: 'Text to translate cannot be empty.',
+      };
+    case 'ABORTED':
+      return {
+        ...error,
+        message: 'Translation was cancelled.',
       };
     default:
       return {
@@ -189,22 +212,35 @@ interface InFlightPlaceholder {
   promise: Promise<TranslateResultPayload>;
 }
 
-function acquireSlot(engineId: EngineId, maxConcurrency: number): Promise<void> {
+/**
+ * 领取引擎并发槽。排队期间被取消的请求直接移出队列：
+ * 既不等之后空出来的槽，也不会在槽空出时白白占住一个名额
+ */
+function acquireSlot(engineId: EngineId, maxConcurrency: number, signal?: AbortSignal): Promise<void> {
   const limit = Math.max(1, Math.min(20, Math.floor(maxConcurrency || 3)));
   let bucket = engineBuckets.get(engineId);
   if (!bucket) {
     bucket = { active: 0, queue: [] };
     engineBuckets.set(engineId, bucket);
   }
+  throwIfAborted(signal);
   if (bucket.active < limit) {
     bucket.active += 1;
     return Promise.resolve();
   }
-  return new Promise<void>((resolve) => {
-    bucket!.queue.push(() => {
+  return new Promise<void>((resolve, reject) => {
+    const entry = (): void => {
+      signal?.removeEventListener('abort', onAbort);
       bucket!.active += 1;
       resolve();
-    });
+    };
+    const onAbort = (): void => {
+      const index = bucket!.queue.indexOf(entry);
+      if (index >= 0) bucket!.queue.splice(index, 1);
+      reject(new TranslatorAbortError());
+    };
+    bucket!.queue.push(entry);
+    signal?.addEventListener('abort', onAbort, { once: true });
   });
 }
 
@@ -222,8 +258,9 @@ async function runWithConcurrency<T>(
   engineId: EngineId,
   maxConcurrency: number,
   task: () => Promise<T>,
+  signal?: AbortSignal,
 ): Promise<T> {
-  await acquireSlot(engineId, maxConcurrency);
+  await acquireSlot(engineId, maxConcurrency, signal);
   try {
     return await task();
   } finally {
@@ -231,8 +268,21 @@ async function runWithConcurrency<T>(
   }
 }
 
-function sleep(ms: number): Promise<void> {
-  return new Promise((resolve) => setTimeout(resolve, ms));
+/** 可中止的等待：signal 触发时提前结束，由调用方在下一轮开头判断并抛出取消 */
+function sleep(ms: number, signal?: AbortSignal): Promise<void> {
+  if (!signal) return new Promise((resolve) => setTimeout(resolve, ms));
+  if (signal.aborted) return Promise.resolve();
+  return new Promise<void>((resolve) => {
+    const onAbort = (): void => {
+      clearTimeout(timer);
+      resolve();
+    };
+    const timer = setTimeout(() => {
+      signal.removeEventListener('abort', onAbort);
+      resolve();
+    }, ms);
+    signal.addEventListener('abort', onAbort, { once: true });
+  });
 }
 
 /** 单个请求因限流最多重试的次数，每次重试前都会等冷却结束 */
@@ -249,8 +299,13 @@ class CooldownTimeoutError extends TranslatorError {}
  * 等待引擎限流冷却结束。冷却期内不再直接失败，而是等冷却结束后继续请求；
  * 等待期间冷却可能被其他并发请求延长，所以分段醒来重新读取。
  */
-async function waitForRateLimitCooldown(engineId: EngineId, deadline: number): Promise<void> {
+async function waitForRateLimitCooldown(
+  engineId: EngineId,
+  deadline: number,
+  signal?: AbortSignal,
+): Promise<void> {
   for (;;) {
+    throwIfAborted(signal);
     const remaining = (await getRateLimitUntil(engineId)) - Date.now();
     if (remaining <= 0) return;
 
@@ -268,6 +323,7 @@ async function waitForRateLimitCooldown(engineId: EngineId, deadline: number): P
     const isLastSlice = remaining <= COOLDOWN_POLL_MS;
     await sleep(
       Math.min(remaining, COOLDOWN_POLL_MS) + (isLastSlice ? Math.floor(Math.random() * 250) : 0),
+      signal,
     );
   }
 }
@@ -280,17 +336,27 @@ async function runWithCooldownRetry<T>(
   engineId: EngineId,
   maxConcurrency: number,
   task: () => Promise<T>,
+  signal?: AbortSignal,
 ): Promise<T> {
   const deadline = Date.now() + MAX_COOLDOWN_WAIT_MS;
 
   for (let rateLimitRetries = 0; ; rateLimitRetries += 1) {
+    throwIfAborted(signal);
     try {
-      return await runWithConcurrency(engineId, maxConcurrency, async () => {
-        await waitForRateLimitCooldown(engineId, deadline);
-        return task();
-      });
+      return await runWithConcurrency(
+        engineId,
+        maxConcurrency,
+        async () => {
+          await waitForRateLimitCooldown(engineId, deadline, signal);
+          throwIfAborted(signal);
+          return task();
+        },
+        signal,
+      );
     } catch (err) {
       if (err instanceof CooldownTimeoutError) throw err;
+      // 调用方主动取消：不当作限流处理，不写冷却、不重试
+      if (isTranslatorAbortError(err) || signal?.aborted) throw new TranslatorAbortError();
 
       const normalized = normalizeTranslatorError(err, engineId);
       if (normalized.code !== 'RATE_LIMITED' || rateLimitRetries >= MAX_RATE_LIMIT_RETRIES) {
@@ -323,8 +389,9 @@ async function executeEngineTranslate(params: {
   targetLang: LanguageCode;
   engineConfig: EngineConfig;
   glossary: GlossaryEntry[];
+  signal?: AbortSignal;
 }): Promise<{ translatedText: string; detectedSourceLang?: LanguageCode }> {
-  const { engineId, text, sourceLang, targetLang, engineConfig, glossary } = params;
+  const { engineId, text, sourceLang, targetLang, engineConfig, glossary, signal } = params;
   assertEngineRequestAllowed(engineId, engineConfig);
   const adapter = getTranslatorAdapter(engineId);
 
@@ -333,14 +400,20 @@ async function executeEngineTranslate(params: {
 
   for (let attempt = 1; attempt <= maxAttempts; attempt += 1) {
     try {
-      const result = await runWithCooldownRetry(engineId, engineConfig.maxConcurrency, () =>
-        adapter.translate({
-          text,
-          sourceLang,
-          targetLang,
-          engineConfig,
-          glossary,
-        }),
+      throwIfAborted(signal);
+      const result = await runWithCooldownRetry(
+        engineId,
+        engineConfig.maxConcurrency,
+        () =>
+          adapter.translate({
+            text,
+            sourceLang,
+            targetLang,
+            engineConfig,
+            glossary,
+            signal,
+          }),
+        signal,
       );
       if (engineId !== 'mock') {
         void recordUsageStats({
@@ -354,6 +427,9 @@ async function executeEngineTranslate(params: {
       return result;
     } catch (err) {
       lastError = err;
+      // 调用方主动取消：不重试
+      if (isTranslatorAbortError(err) || signal?.aborted) throw new TranslatorAbortError();
+
       const normalized = normalizeTranslatorError(err, engineId);
 
       // 限流已由 runWithCooldownRetry 等待并重试过，走到这里说明仍在限流，直接向上传递
@@ -366,7 +442,8 @@ async function executeEngineTranslate(params: {
       }
 
       // 指数退避重试
-      await sleep(400 * attempt);
+      await sleep(400 * attempt, signal);
+      throwIfAborted(signal);
     }
   }
 
@@ -457,13 +534,19 @@ function buildContextFingerprint(
 /**
  * 统一翻译入口：解析默认配置 -> 无 Key 自动降级 Mock -> 查缓存 -> 调引擎 -> 失败降级 -> 写缓存
  */
-async function handleTranslateText(payload: {
-  text: string;
-  sourceLang?: LanguageCode;
-  targetLang?: LanguageCode;
-  engineId?: EngineId;
-  bypassCache?: boolean;
-}): Promise<TranslateResultPayload> {
+async function handleTranslateText(
+  payload: {
+    text: string;
+    sourceLang?: LanguageCode;
+    targetLang?: LanguageCode;
+    engineId?: EngineId;
+    bypassCache?: boolean;
+  },
+  options?: TranslateOptions,
+): Promise<TranslateResultPayload> {
+  const { signal, skipSharedCache } = options ?? {};
+  throwIfAborted(signal);
+
   const text = payload.text.trim();
   if (!text) {
     throw new TranslatorError({
@@ -474,6 +557,7 @@ async function handleTranslateText(payload: {
   }
 
   const [syncSettings, glossary] = await Promise.all([getSyncSettings(), getGlossary()]);
+  throwIfAborted(signal);
   const uiLang = syncSettings.general.uiLanguage ?? 'zh-CN';
   const sourceLang = payload.sourceLang ?? syncSettings.general.sourceLang;
   const targetLang = payload.targetLang ?? syncSettings.general.targetLang;
@@ -501,8 +585,8 @@ async function handleTranslateText(payload: {
   const contextFingerprint = buildContextFingerprint(effectiveEngineId, effectiveConfig, glossary, sourceLang);
   const cacheKey = buildCacheKey(effectiveEngineId, targetLang, text, contextFingerprint);
 
-  // 1. 优先查本地翻译缓存
-  if (!payload.bypassCache) {
+  // 1. 优先查本地翻译缓存（视频字幕不读写共享缓存，避免长视频把日常划词缓存挤掉）
+  if (!payload.bypassCache && !skipSharedCache) {
     const cached = await getCachedTranslation(
       effectiveEngineId,
       targetLang,
@@ -519,11 +603,14 @@ async function handleTranslateText(payload: {
         fallbackReason,
       };
     }
+  }
 
-    // 1.5 飞行中请求复用：相同文本正在请求时直接共享结果，0 额外消耗
+  // 1.5 飞行中请求复用：相同文本正在请求时直接共享结果，0 额外消耗
+  //（与是否读写共享缓存无关；共享的是别人发起的请求时，本方被取消则立即结束等待）
+  if (!payload.bypassCache) {
     const existingFlight = inFlightRequests.get(cacheKey);
     if (existingFlight) {
-      return existingFlight;
+      return awaitWithAbort(existingFlight, signal);
     }
   }
 
@@ -537,17 +624,20 @@ async function handleTranslateText(payload: {
         targetLang,
         engineConfig: effectiveConfig,
         glossary,
+        signal,
       });
 
-      await writeCacheSafely(() =>
-        setCachedTranslation(
-          effectiveEngineId,
-          targetLang,
-          text,
-          output.translatedText,
-          contextFingerprint,
-        ),
-      );
+      if (!skipSharedCache) {
+        await writeCacheSafely(() =>
+          setCachedTranslation(
+            effectiveEngineId,
+            targetLang,
+            text,
+            output.translatedText,
+            contextFingerprint,
+          ),
+        );
+      }
 
       return {
         translatedText: output.translatedText,
@@ -558,6 +648,9 @@ async function handleTranslateText(payload: {
         fallbackReason,
       };
     } catch (primaryErr) {
+      // 调用方主动取消：不降级备用引擎
+      if (isTranslatorAbortError(primaryErr) || signal?.aborted) throw new TranslatorAbortError();
+
       const primaryNormalized = normalizeTranslatorError(primaryErr, effectiveEngineId);
       const fallbackEngineId = syncSettings.general.fallbackEngineId;
 
@@ -579,6 +672,7 @@ async function handleTranslateText(payload: {
               targetLang,
               engineConfig: fallbackConfig,
               glossary,
+              signal,
             });
             // 降级结果不写入主引擎缓存，避免污染主引擎历史记录
             return {
@@ -595,6 +689,7 @@ async function handleTranslateText(payload: {
         }
       }
 
+      throwIfAborted(signal);
       throw new TranslatorError(primaryNormalized);
     }
   };
@@ -627,12 +722,15 @@ async function handleTranslateBatch(
     engineId?: EngineId;
     bypassCache?: boolean;
   },
-  /** 备用引擎发起的内层调用需跳过再次降级，避免无限递归 */
-  options?: { skipFallback?: boolean },
+  /** 备用引擎发起的内层调用需跳过再次降级，避免无限递归；signal 与 skipSharedCache 由字幕长连接传入 */
+  options?: TranslateOptions & { skipFallback?: boolean },
 ): Promise<BatchTranslateItemResult[]> {
+  const { signal, skipSharedCache } = options ?? {};
   if (payload.items.length === 0) return [];
+  throwIfAborted(signal);
 
   const [syncSettings, glossary] = await Promise.all([getSyncSettings(), getGlossary()]);
+  throwIfAborted(signal);
   const uiLang = syncSettings.general.uiLanguage ?? 'zh-CN';
   const sourceLang = payload.sourceLang ?? syncSettings.general.sourceLang;
   const targetLang = payload.targetLang ?? syncSettings.general.targetLang;
@@ -664,10 +762,12 @@ async function handleTranslateBatch(
   let batchCacheHits = 0;
 
   // 1. 批量检查缓存：一次读出整张缓存表后在内存中查找，避免逐条查询时反复整表读取
+  //（视频字幕不读写共享缓存，避免长视频把日常划词缓存挤掉）
   const trimmedTexts = payload.items.map((item) => item.text.trim());
-  const cachedByText = payload.bypassCache
-    ? new Map<string, string>()
-    : await getCachedTranslationsBatch(
+  const cachedByText =
+    payload.bypassCache || skipSharedCache
+      ? new Map<string, string>()
+      : await getCachedTranslationsBatch(
         effectiveEngineId,
         targetLang,
         trimmedTexts.filter(Boolean),
@@ -766,7 +866,7 @@ async function handleTranslateBatch(
       };
       uniqueGroupByKey.set(key, group);
       sharedFlightPromises.push(
-        existingFlight
+        awaitWithAbort(existingFlight, signal)
           .then((data) => {
             for (const id of group.itemIds) {
               resultById.set(id, { id, ok: true, data });
@@ -848,7 +948,9 @@ async function handleTranslateBatch(
             targetLang,
             engineConfig: effectiveConfig,
             glossary,
+            signal,
           }),
+        signal,
       );
       const batchMap = batchRes.translations;
 
@@ -898,10 +1000,24 @@ async function handleTranslateBatch(
         }
       }
 
-      if (toCache.length > 0) {
+      if (toCache.length > 0 && !skipSharedCache) {
         await writeCacheSafely(() => setCachedTranslationsBatch(toCache));
       }
     } catch (err) {
+      if (isTranslatorAbortError(err) || signal?.aborted) {
+        // 调用方主动取消（切集、停止、改设置）：不是普通失败——不回退逐条、不降级备用引擎、不写冷却。
+        // 结清本批注册的全部飞行中占位（finally 里再统一摘除），共享这些占位的调用方不会死锁
+        const abortError = new TranslatorAbortError(effectiveEngineId);
+        const normalized = abortError.toSerialized();
+        for (const group of newUniqueGroups) {
+          for (const id of group.itemIds) {
+            resultById.set(id, { id, ok: false, error: normalized });
+          }
+          deferredResolvers.get(group.cacheKey)?.reject(abortError);
+        }
+        throw abortError;
+      }
+
       const normalized = normalizeTranslatorError(err, effectiveEngineId);
       if (normalized.code === 'RATE_LIMITED' || normalized.code === 'AUTH_ERROR') {
         // 冷却时间已由 runWithCooldownRetry 写入，这里只标记本批失败，稍后整批尝试备用引擎
@@ -949,7 +1065,7 @@ async function handleTranslateBatch(
             engineId: fallbackEngineId,
             bypassCache: payload.bypassCache,
           },
-          { skipFallback: true },
+          { skipFallback: true, signal, skipSharedCache },
         ).catch((): BatchTranslateItemResult[] => []);
 
         const reason = buildEngineFallbackReason(engineFallbackCause, fallbackEngineId, uiLang);
@@ -980,13 +1096,16 @@ async function handleTranslateBatch(
         // 回退前已共享该组占位的调用方仍在等待：用单条请求的结果结清占位，避免 Promise 悬空
         const deferred = fallbackDeferreds.get(group.cacheKey);
         try {
-          const data = await handleTranslateText({
-            text: group.text,
-            sourceLang,
-            targetLang,
-            engineId: requestedEngineId,
-            bypassCache: payload.bypassCache,
-          });
+          const data = await handleTranslateText(
+            {
+              text: group.text,
+              sourceLang,
+              targetLang,
+              engineId: requestedEngineId,
+              bypassCache: payload.bypassCache,
+            },
+            { signal, skipSharedCache },
+          );
           for (const id of group.itemIds) {
             resultById.set(id, { id, ok: true, data });
           }
@@ -1236,7 +1355,174 @@ async function dispatchRuntimeMessage(
   }
 }
 
+// ==================== 视频字幕批量翻译长连接 ====================
+
+/** 同一长连接上的在途批量请求上限：超出直接拒绝，防止失控的页面持续消耗额度 */
+const MAX_CONCURRENT_SUBTITLE_REQUESTS_PER_PORT = 8;
+/** 单个批量请求的规模上限：字幕调度器每批最多 20 条，这里留出余量 */
+const MAX_SUBTITLE_PORT_ITEMS = 40;
+const MAX_SUBTITLE_PORT_ITEM_TEXT_LENGTH = 4000;
+const MAX_SUBTITLE_PORT_REQUEST_ID_LENGTH = 64;
+const MAX_SUBTITLE_PORT_LANG_LENGTH = 32;
+
+function isBoundedString(value: unknown, maxLength: number): value is string {
+  return typeof value === 'string' && value.length > 0 && value.length <= maxLength;
+}
+
+/**
+ * 校验长连接消息。消息一律按不可信数据处理：任何字段不合法都整体丢弃，
+ * 例如 requestId 类型不对的 CANCEL 不会被当成「取消全部」
+ */
+function parseSubtitlePortRequest(raw: unknown): SubtitleBatchPortRequest | null {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+  const { type, requestId } = raw as Record<string, unknown>;
+
+  if (type === 'CANCEL') {
+    if (requestId === undefined) return { type: 'CANCEL' };
+    return isBoundedString(requestId, MAX_SUBTITLE_PORT_REQUEST_ID_LENGTH)
+      ? { type: 'CANCEL', requestId }
+      : null;
+  }
+  if (type !== 'TRANSLATE') return null;
+  if (!isBoundedString(requestId, MAX_SUBTITLE_PORT_REQUEST_ID_LENGTH)) return null;
+
+  const { items, sourceLang, targetLang, engineId } = raw as Record<string, unknown>;
+  if (!Array.isArray(items) || items.length === 0 || items.length > MAX_SUBTITLE_PORT_ITEMS) {
+    return null;
+  }
+  const parsedItems: Array<{ id: string; text: string }> = [];
+  for (const item of items) {
+    if (!item || typeof item !== 'object' || Array.isArray(item)) return null;
+    const { id, text } = item as Record<string, unknown>;
+    if (!isBoundedString(id, MAX_SUBTITLE_PORT_REQUEST_ID_LENGTH)) return null;
+    if (!isBoundedString(text, MAX_SUBTITLE_PORT_ITEM_TEXT_LENGTH)) return null;
+    parsedItems.push({ id, text });
+  }
+
+  return {
+    type: 'TRANSLATE',
+    requestId,
+    items: parsedItems,
+    sourceLang: isBoundedString(sourceLang, MAX_SUBTITLE_PORT_LANG_LENGTH) ? sourceLang : undefined,
+    targetLang: isBoundedString(targetLang, MAX_SUBTITLE_PORT_LANG_LENGTH) ? targetLang : undefined,
+    // 引擎是否在白名单内由 handleTranslateBatch 校验，非法值以 UNSUPPORTED_ENGINE 回给调用方
+    engineId: isBoundedString(engineId, MAX_SUBTITLE_PORT_LANG_LENGTH) ? (engineId as EngineId) : undefined,
+  };
+}
+
+/**
+ * 字幕批量翻译长连接（xht-subtitle-batch）：
+ * - 每个请求一个 AbortController，signal 一路透传到引擎请求；
+ * - 收到 CANCEL（可指定 requestId）或端口断开时中止对应请求；
+ * - 复用与 TRANSLATE_BATCH 完全相同的翻译链路（凭证检查、降级 Mock、地址白名单、冷却、备用引擎、用量统计），
+ *   只是不读写共享的持久化翻译缓存
+ */
+function handleSubtitlePortConnect(port: chrome.runtime.Port): void {
+  if (port.name !== PORT_SUBTITLE_BATCH) return;
+
+  // 只接受本扩展自己发起的连接
+  if (port.sender?.id !== chrome.runtime.id) {
+    port.disconnect();
+    return;
+  }
+
+  const activeRequests = new Map<string, AbortController>();
+  let disconnected = false;
+
+  const post = (message: SubtitleBatchPortResponse): void => {
+    if (disconnected) return;
+    try {
+      port.postMessage(message);
+    } catch {
+      // 端口恰好在发送前断开：对端已不关心结果
+      disconnected = true;
+    }
+  };
+
+  const abortRequest = (requestId: string): void => {
+    const controller = activeRequests.get(requestId);
+    if (!controller) return;
+    activeRequests.delete(requestId);
+    controller.abort();
+  };
+
+  const abortAll = (): void => {
+    for (const controller of activeRequests.values()) {
+      controller.abort();
+    }
+    activeRequests.clear();
+  };
+
+  port.onMessage.addListener((rawMessage: unknown) => {
+    const message = parseSubtitlePortRequest(rawMessage);
+    if (!message) return;
+
+    if (message.type === 'CANCEL') {
+      if (message.requestId === undefined) abortAll();
+      else abortRequest(message.requestId);
+      return;
+    }
+
+    if (disconnected) return;
+    // 同一 requestId 重复提交或已取消过的请求：忽略，避免两份结果错配
+    if (activeRequests.has(message.requestId)) return;
+    if (activeRequests.size >= MAX_CONCURRENT_SUBTITLE_REQUESTS_PER_PORT) {
+      post({
+        type: 'REJECTED',
+        requestId: message.requestId,
+        error: {
+          code: 'RATE_LIMITED',
+          message: '字幕翻译的在途请求过多，请稍后重试',
+          retryable: true,
+        },
+      });
+      return;
+    }
+
+    const controller = new AbortController();
+    activeRequests.set(message.requestId, controller);
+    const { requestId, items } = message;
+
+    void handleTranslateBatch(
+      { items, sourceLang: message.sourceLang, targetLang: message.targetLang, engineId: message.engineId },
+      { signal: controller.signal, skipSharedCache: true },
+    ).then(
+      (results) => {
+        // 逐条回退途中被取消时整批仍会正常返回：对端已取消的，一律按中止处理
+        if (controller.signal.aborted) {
+          post({ type: 'ABORTED', requestId });
+        } else {
+          post({ type: 'RESULT', requestId, results });
+        }
+      },
+      (err: unknown) => {
+        if (controller.signal.aborted || isTranslatorAbortError(err)) {
+          post({ type: 'ABORTED', requestId });
+          return;
+        }
+        post({
+          type: 'REJECTED',
+          requestId,
+          error: normalizeTranslatorError(err, message.engineId),
+        });
+      },
+    ).finally(() => {
+      if (activeRequests.get(requestId) === controller) {
+        activeRequests.delete(requestId);
+      }
+    });
+  });
+
+  // 页面关闭、切集或调用方主动断开：中止该端口上的全部在途请求
+  port.onDisconnect.addListener(() => {
+    disconnected = true;
+    abortAll();
+  });
+}
+
 export default defineBackground(() => {
+  chrome.runtime.onConnect.addListener(handleSubtitlePortConnect);
+
   chrome.runtime.onInstalled.addListener(() => {
     void ensureDefaultStorageInitialized();
     void registerContextMenus();
@@ -1281,6 +1567,13 @@ export default defineBackground(() => {
 
   chrome.tabs.onRemoved.addListener((tabId) => {
     void setTabState(tabId, null);
+  });
+
+  // 同标签页跳转到新页面时清理上一页的翻译状态，防止弹窗误显示“还原当前网页”
+  chrome.tabs.onUpdated?.addListener((tabId, changeInfo) => {
+    if (changeInfo.status === 'loading') {
+      void setTabState(tabId, null);
+    }
   });
 
   chrome.storage.onChanged.addListener((changes, areaName) => {

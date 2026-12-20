@@ -201,4 +201,64 @@ describe('entrypoints/content/page-translator (DOM integration)', () => {
     await translator.restore();
     translator.dispose();
   });
+
+  it('日语网页（含汉字与假名混排及纯汉字标题）在目标语言为中文时不应被误判为中文而跳过', async () => {
+    document.documentElement.setAttribute('lang', 'ja');
+    document.body.innerHTML = `
+      <main>
+        <h1 id="ja-kanji-only">大雪情報</h1>
+        <h2 id="ja-headline">男子第77回全国高校駅伝</h2>
+        <p id="ja-mixed">出場する歌手が歌う曲目が発表されました。東京都心で初雪も観測されています。</p>
+      </main>
+    `;
+
+    const receivedTexts: string[] = [];
+    vi.spyOn(chrome.runtime, 'sendMessage').mockImplementation(async (rawMsg: unknown) => {
+      const msg = rawMsg as RuntimeMessage;
+      if (msg.type === 'SET_TAB_STATE') {
+        return { ok: true, data: msg.payload.state };
+      }
+      if (msg.type === 'TRANSLATE_BATCH') {
+        const results: BatchTranslateItemResult[] = msg.payload.items.map((item) => {
+          receivedTexts.push(item.text);
+          return {
+            id: item.id,
+            ok: true,
+            data: {
+              translatedText: `译：${item.text}`,
+              engineId: 'mock',
+              fromCache: false,
+              usedFallback: false,
+            },
+          };
+        });
+        return { ok: true, data: results };
+      }
+      return { ok: true, data: null };
+    });
+
+    const settings = createSettings({
+      general: {
+        ...DEFAULT_SYNC_STORAGE.general,
+        sourceLang: 'auto',
+        targetLang: 'zh-CN',
+        skipNativePage: true,
+      },
+    });
+    const translator = new PageTranslator(() => settings);
+
+    // 即便是自动触发（skipNativePage=true）也不应跳过日文页
+    await translator.translatePage({ isAutoTrigger: true });
+    await new Promise((r) => setTimeout(r, 150));
+
+    expect(receivedTexts).toContain('大雪情報');
+    expect(receivedTexts).toContain('男子第77回全国高校駅伝');
+    expect(receivedTexts).toContain(
+      '出場する歌手が歌う曲目が発表されました。東京都心で初雪も観測されています。',
+    );
+
+    await translator.restore();
+    translator.dispose();
+    document.documentElement.removeAttribute('lang');
+  });
 });

@@ -3,6 +3,7 @@
  * 严格遵循安全边界：不接触 API Key，查词请求经由 background.ts 代理。
  */
 
+import { renderBrandIconElement } from '../../utils/brand-icon';
 import {
   ENGINE_OPTIONS,
   SOURCE_LANGUAGE_OPTIONS,
@@ -16,7 +17,7 @@ import {
   getLocalizedThemeMeta,
   t,
 } from '../../utils/i18n';
-import { getSyncSettings, setSyncSettings } from '../../utils/storage';
+import { getCustomBrandIcon, getSyncSettings, setSyncSettings } from '../../utils/storage';
 import type {
   ContentCommandMessage,
   EngineId,
@@ -38,6 +39,7 @@ function requireEl<T extends HTMLElement>(id: string): T {
 }
 
 const toggleEnabled = requireEl<HTMLInputElement>('toggle-enabled');
+const brandBadgeEl = document.querySelector<HTMLElement>('.brand-badge');
 const statusSubtitle = requireEl<HTMLParagraphElement>('status-subtitle');
 const btnOpenOptions = requireEl<HTMLButtonElement>('btn-open-options');
 const btnCycleTheme = requireEl<HTMLButtonElement>('btn-cycle-theme');
@@ -67,6 +69,7 @@ const strategyButtons = Array.from(
 );
 
 let currentSettings: SyncStorageSchema;
+let customBrandIcon = '';
 let activeTabId: number | null = null;
 let activeHostname = '';
 let activeTabState: TabTranslationState | null = null;
@@ -118,6 +121,13 @@ function renderUI(): void {
   populateSelectOptions();
 
   const activeTheme = currentSettings.general.theme ?? 'default';
+  if (brandBadgeEl) {
+    renderBrandIconElement(
+      brandBadgeEl,
+      currentSettings.general.brandIconPreset,
+      customBrandIcon,
+    );
+  }
   document.body.setAttribute('data-theme', activeTheme);
   const themeMeta = THEME_OPTIONS.find((item) => item.id === activeTheme);
   const localizedThemeName = themeMeta
@@ -502,7 +512,7 @@ function bindEvents(): void {
     void chrome.tabs.create({ url });
   });
 
-  chrome.storage.onChanged.addListener((_changes, areaName) => {
+  chrome.storage.onChanged.addListener((changes, areaName) => {
     if (areaName === 'sync') {
       void getSyncSettings().then((next) => {
         currentSettings = next;
@@ -512,13 +522,24 @@ function bindEvents(): void {
     } else if (areaName === 'session') {
       void loadActiveTabInfo().then(() => renderUI());
     } else if (areaName === 'local') {
+      if (changes.customBrandIcon) {
+        customBrandIcon =
+          typeof changes.customBrandIcon.newValue === 'string'
+            ? changes.customBrandIcon.newValue
+            : '';
+        renderUI();
+      }
       void refreshUsageBar();
     }
   });
 }
 
 async function init(): Promise<void> {
-  [currentSettings] = await Promise.all([getSyncSettings(), loadActiveTabInfo()]);
+  [currentSettings, customBrandIcon] = await Promise.all([
+    getSyncSettings(),
+    getCustomBrandIcon(),
+    loadActiveTabInfo(),
+  ]).then(([sync, icon]) => [sync, icon] as const);
   bindEvents();
   renderUI();
   void refreshUsageBar();

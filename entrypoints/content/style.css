@@ -68,6 +68,20 @@
   transform: scale(0.95);
 }
 
+.ct-trigger-btn.has-custom-icon {
+  overflow: hidden;
+  padding: 0;
+}
+
+.ct-trigger-btn .brand-custom-img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+  border-radius: inherit;
+  pointer-events: none;
+}
+
 /* ==================== 翻译卡片 ==================== */
 .ct-card {
   position: fixed;

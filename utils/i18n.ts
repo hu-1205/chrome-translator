@@ -264,6 +264,12 @@ const ZH_CN = {
   pageTranslateFailedFallback: '翻译失败',
   menuTranslateSelection: '翻译选中文本',
   menuTogglePage: '整页双语翻译 / 还原',
+
+  // 视频字幕（播放器控制栏开关）
+  subtitleModeBilingual: '双语字幕',
+  subtitleModeTranslated: '仅译文字幕',
+  subtitleModeOff: '字幕已关闭',
+  subtitleSwitchTitle: '小胡翻译 · 视频字幕：{mode}（点击切换）',
 } as const;
 
 export type I18nKey = keyof typeof ZH_CN;
@@ -528,6 +534,12 @@ const EN: Record<I18nKey, string> = {
   pageTranslateFailedFallback: 'Translation failed',
   menuTranslateSelection: 'Translate selected text',
   menuTogglePage: 'Translate / Restore page',
+
+  // Video subtitles (player control bar switch)
+  subtitleModeBilingual: 'Bilingual subtitles',
+  subtitleModeTranslated: 'Translation only',
+  subtitleModeOff: 'Subtitles off',
+  subtitleSwitchTitle: 'XiaoHu Translate · Video subtitles: {mode} (click to switch)',
 };
 
 const DICT: Record<UiLanguage, Record<I18nKey, string>> = {

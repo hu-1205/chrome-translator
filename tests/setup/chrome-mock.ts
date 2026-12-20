@@ -4,6 +4,7 @@
  * 覆盖：
  * - chrome.storage.sync / local / session + storage.onChanged 事件派发
  * - chrome.runtime.id / getURL / getManifest / sendMessage / onMessage / onInstalled
+ * - chrome.runtime.connect / onConnect（长连接端口，见 MockPort）
  * - chrome.tabs / chrome.contextMenus / chrome.commands / chrome.permissions
  * - WXT 全局宏 defineBackground（使 background.ts 可在单测中直接导入验证）
  */
@@ -23,11 +24,101 @@ type RuntimeMessageListener = (
   sender: chrome.runtime.MessageSender,
   sendResponse: (response?: unknown) => void,
 ) => boolean | void;
+type ConnectListener = (port: chrome.runtime.Port) => void;
 
 function deepClone<T>(value: T): T {
   if (value === undefined) return value;
   return structuredClone(value);
 }
+
+/** 最小事件替身：与 chrome 的事件对象一样只暴露 addListener / removeListener */
+function createMockEvent<TArgs extends unknown[]>(): {
+  addListener: ReturnType<typeof vi.fn>;
+  removeListener: ReturnType<typeof vi.fn>;
+  hasListeners: () => boolean;
+  dispatch: (...args: TArgs) => void;
+} {
+  const listeners = new Set<(...args: TArgs) => void>();
+  return {
+    addListener: vi.fn((fn: (...args: TArgs) => void) => listeners.add(fn)),
+    removeListener: vi.fn((fn: (...args: TArgs) => void) => listeners.delete(fn)),
+    hasListeners: () => listeners.size > 0,
+    dispatch: (...args: TArgs) => {
+      for (const listener of Array.from(listeners)) listener(...args);
+    },
+  };
+}
+
+/**
+ * 最小 chrome.runtime.Port 替身。
+ * createPortPair 创建互连的两端：contentEnd 归调用方（内容脚本），backgroundEnd 交给 onConnect 监听器。
+ * postMessage 的消息在微任务里送达对端；任意一端 disconnect 后两端都会在微任务里触发 onDisconnect
+ */
+export class MockPort {
+  readonly name: string;
+  readonly sender: chrome.runtime.MessageSender | undefined;
+  readonly onMessage = createMockEvent<[message: unknown]>();
+  readonly onDisconnect = createMockEvent<[]>();
+  connected = true;
+  /** 本端已经发出的消息，按发送顺序 */
+  readonly posted: unknown[] = [];
+  private peer: MockPort | null = null;
+
+  constructor(name: string, sender?: chrome.runtime.MessageSender) {
+    this.name = name;
+    this.sender = sender;
+  }
+
+  postMessage(message: unknown): void {
+    if (!this.connected) throw new Error('Attempting to use a disconnected port');
+    this.posted.push(message);
+    this.peer?.receive(message);
+  }
+
+  disconnect(): void {
+    if (!this.connected) return;
+    this.connected = false;
+    const peer = this.peer;
+    if (peer) peer.connected = false;
+    queueMicrotask(() => {
+      this.onDisconnect.dispatch();
+      peer?.onDisconnect.dispatch();
+    });
+  }
+
+  /** 对端发来一条消息：由另一端的 postMessage 调用 */
+  private receive(message: unknown): void {
+    queueMicrotask(() => {
+      if (this.connected) this.onMessage.dispatch(message);
+    });
+  }
+
+  /** 测试辅助：直接当作本端收到了一条消息（模拟对端发来） */
+  emitMessage(message: unknown): void {
+    if (!this.connected) return;
+    this.onMessage.dispatch(message);
+  }
+
+  /** 测试辅助：对端（backgroundEnd 的对端是 contentEnd，反之亦然） */
+  get otherEnd(): MockPort | null {
+    return this.peer;
+  }
+
+  static pair(name: string, sender?: chrome.runtime.MessageSender): { contentEnd: MockPort; backgroundEnd: MockPort } {
+    const contentEnd = new MockPort(name);
+    const backgroundEnd = new MockPort(name, sender);
+    contentEnd.peer = backgroundEnd;
+    backgroundEnd.peer = contentEnd;
+    return { contentEnd, backgroundEnd };
+  }
+}
+
+/** 内容脚本发起连接时后台看到的 sender */
+const CONTENT_SCRIPT_SENDER: chrome.runtime.MessageSender = {
+  id: TEST_EXTENSION_ID,
+  tab: { id: 1 } as chrome.tabs.Tab,
+  url: 'https://example.com/page',
+};
 
 interface MockStorageArea {
   store: Record<string, unknown>;
@@ -41,6 +132,10 @@ export interface ChromeMockController {
   areas: Record<StorageAreaName, MockStorageArea>;
   storageChangeListeners: Set<StorageChangeListener>;
   runtimeMessageListeners: Set<RuntimeMessageListener>;
+  /** background 通过 runtime.onConnect 注册的监听器 */
+  connectListeners: Set<ConnectListener>;
+  /** runtime.connect 创建的端口（内容脚本这一端），按创建顺序 */
+  createdPorts: MockPort[];
   onInstalledListeners: Set<() => void>;
   tabsRemovedListeners: Set<(tabId: number) => void>;
   contextMenuClickedListeners: Set<
@@ -54,6 +149,11 @@ export interface ChromeMockController {
     message: unknown,
     sender?: Partial<chrome.runtime.MessageSender>,
   ): Promise<T>;
+  /** 创建一对互连的端口但不触发 onConnect 监听器；鉴权类用例需要自定义 sender */
+  createPortPair(
+    name: string,
+    sender?: Partial<chrome.runtime.MessageSender>,
+  ): { contentEnd: MockPort; backgroundEnd: MockPort };
 }
 
 function createStorageArea(
@@ -130,6 +230,8 @@ function createStorageArea(
 export function createChromeMock(): ChromeMockController {
   const storageChangeListeners = new Set<StorageChangeListener>();
   const runtimeMessageListeners = new Set<RuntimeMessageListener>();
+  const connectListeners = new Set<ConnectListener>();
+  const createdPorts: MockPort[] = [];
   const onInstalledListeners = new Set<() => void>();
   const tabsRemovedListeners = new Set<(tabId: number) => void>();
   const contextMenuClickedListeners = new Set<
@@ -148,6 +250,8 @@ export function createChromeMock(): ChromeMockController {
     areas,
     storageChangeListeners,
     runtimeMessageListeners,
+    connectListeners,
+    createdPorts,
     onInstalledListeners,
     tabsRemovedListeners,
     contextMenuClickedListeners,
@@ -165,6 +269,7 @@ export function createChromeMock(): ChromeMockController {
       areas.session.set.mockClear();
       storageChangeListeners.clear();
       grantedOrigins.clear();
+      createdPorts.length = 0;
     },
     dispatchRuntimeMessage<T = unknown>(
       message: unknown,
@@ -189,6 +294,12 @@ export function createChromeMock(): ChromeMockController {
           reject(new Error('No runtime.onMessage listener handled the message'));
         }
       });
+    },
+    createPortPair(
+      name: string,
+      sender: Partial<chrome.runtime.MessageSender> = {},
+    ): { contentEnd: MockPort; backgroundEnd: MockPort } {
+      return MockPort.pair(name, { ...CONTENT_SCRIPT_SENDER, ...sender });
     },
   };
 
@@ -217,6 +328,23 @@ export function createChromeMock(): ChromeMockController {
         addListener: vi.fn((fn: RuntimeMessageListener) => runtimeMessageListeners.add(fn)),
         removeListener: vi.fn((fn: RuntimeMessageListener) => runtimeMessageListeners.delete(fn)),
       },
+      // 长连接：与真实行为一致，后台没有任何 onConnect 监听器时端口立即断开
+      connect: vi.fn(({ name = '' }: { name?: string } = {}): chrome.runtime.Port => {
+        const pair = controller.createPortPair(name);
+        createdPorts.push(pair.contentEnd);
+        if (connectListeners.size === 0) {
+          queueMicrotask(() => pair.contentEnd.disconnect());
+          return pair.contentEnd as unknown as chrome.runtime.Port;
+        }
+        for (const listener of Array.from(connectListeners)) {
+          listener(pair.backgroundEnd as unknown as chrome.runtime.Port);
+        }
+        return pair.contentEnd as unknown as chrome.runtime.Port;
+      }),
+      onConnect: {
+        addListener: vi.fn((fn: ConnectListener) => connectListeners.add(fn)),
+        removeListener: vi.fn((fn: ConnectListener) => connectListeners.delete(fn)),
+      },
       onInstalled: {
         addListener: vi.fn((fn: () => void) => onInstalledListeners.add(fn)),
         removeListener: vi.fn((fn: () => void) => onInstalledListeners.delete(fn)),
@@ -230,6 +358,7 @@ export function createChromeMock(): ChromeMockController {
         addListener: vi.fn((fn: (tabId: number) => void) => tabsRemovedListeners.add(fn)),
         removeListener: vi.fn((fn: (tabId: number) => void) => tabsRemovedListeners.delete(fn)),
       },
+      onUpdated: createMockEvent<[tabId: number, changeInfo: chrome.tabs.TabChangeInfo, tab: chrome.tabs.Tab]>(),
     },
     contextMenus: {
       removeAll: vi.fn(async () => undefined),

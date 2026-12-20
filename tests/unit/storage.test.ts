@@ -17,6 +17,7 @@ import {
   getUsageStats,
   getVocabulary,
   hasVocabularyEntry,
+  normalizeSubtitleDisplayMode,
   recordUsageStats,
   removeVocabularyEntry,
   resetUsageStats,
@@ -78,6 +79,66 @@ describe('utils/storage', () => {
       const configs = await getEngineConfigs();
       expect(configs['openai-compatible'].model).toBe('deepseek-chat');
       expect(configs.baidu.appId).toBe('12345');
+    });
+  });
+
+  describe('videoSubtitle · 视频字幕展示模式（v3 新增）', () => {
+    it('默认双语；存量配置缺少这一段或值不合法时回退默认，合法值原样保留', async () => {
+      expect(CURRENT_SCHEMA_VERSION).toBe(3);
+      expect(DEFAULT_SYNC_STORAGE.videoSubtitle).toEqual({ displayMode: 'bilingual' });
+
+      // v2 时代的存量配置：没有 videoSubtitle 这一段
+      chromeMock.areas.sync.store = {
+        schemaVersion: 2,
+        general: { ...DEFAULT_SYNC_STORAGE.general, theme: 'cyber' },
+      };
+      const legacy = await getSyncSettings();
+      expect(legacy.videoSubtitle).toEqual({ displayMode: 'bilingual' });
+      expect(legacy.schemaVersion).toBe(CURRENT_SCHEMA_VERSION);
+      expect(legacy.general.theme).toBe('cyber');
+
+      chromeMock.areas.sync.store = { ...legacy, videoSubtitle: { displayMode: 'side-by-side' } };
+      expect((await getSyncSettings()).videoSubtitle).toEqual({ displayMode: 'bilingual' });
+
+      for (const displayMode of ['translated', 'off'] as const) {
+        chromeMock.areas.sync.store = { ...legacy, videoSubtitle: { displayMode } };
+        expect((await getSyncSettings()).videoSubtitle).toEqual({ displayMode });
+      }
+    });
+
+    it('normalizeSubtitleDisplayMode 只认双语 / 仅译文 / 关闭三个值', () => {
+      expect(normalizeSubtitleDisplayMode('bilingual')).toBe('bilingual');
+      expect(normalizeSubtitleDisplayMode('translated')).toBe('translated');
+      expect(normalizeSubtitleDisplayMode('off')).toBe('off');
+      for (const invalid of [undefined, null, '', 'BILINGUAL', 42, {}]) {
+        expect(normalizeSubtitleDisplayMode(invalid)).toBe('bilingual');
+      }
+    });
+
+    it('setSyncSettings 只改展示模式、不动其他设置，写入 sync 存储并通知 onChanged', async () => {
+      await setSyncSettings({ general: { targetLang: 'en' } });
+      const listener = vi.fn();
+      chrome.storage.onChanged.addListener(listener);
+      try {
+        await setSyncSettings({ videoSubtitle: { displayMode: 'translated' } });
+      } finally {
+        chrome.storage.onChanged.removeListener(listener);
+      }
+
+      const stored = await getSyncSettings();
+      expect(stored.videoSubtitle.displayMode).toBe('translated');
+      expect(stored.general.targetLang).toBe('en');
+      expect(chromeMock.areas.sync.set).toHaveBeenCalledWith(
+        expect.objectContaining({ videoSubtitle: { displayMode: 'translated' } }),
+      );
+      // 其他标签页的播放器开关靠这个变化事件跟随
+      expect(listener).toHaveBeenCalledTimes(1);
+      expect(listener).toHaveBeenCalledWith(
+        expect.objectContaining({
+          videoSubtitle: { oldValue: { displayMode: 'bilingual' }, newValue: { displayMode: 'translated' } },
+        }),
+        'sync',
+      );
     });
   });
 

@@ -40,6 +40,55 @@ export class TranslatorError extends Error {
   }
 }
 
+/**
+ * 调用方主动取消（切集、停止、改设置）。与超时区分开：
+ * 取消不是失败，各层据此不再重试、不降级备用引擎，也不写入限流冷却
+ */
+export class TranslatorAbortError extends TranslatorError {
+  constructor(engineId?: EngineId) {
+    super({ code: 'ABORTED', message: '翻译请求已取消', retryable: false, engineId });
+    this.name = 'TranslatorAbortError';
+  }
+}
+
+export function isTranslatorAbortError(err: unknown): boolean {
+  return err instanceof TranslatorError && err.code === 'ABORTED';
+}
+
+/** 已取消则立即抛出：各层在发起新请求、等待、重试之前调用，保证取消后不再产生新的请求 */
+export function throwIfAborted(signal?: AbortSignal): void {
+  if (signal?.aborted) throw new TranslatorAbortError();
+}
+
+/**
+ * 等待一个不受本次调用方控制的结果（如共享的飞行中请求）：
+ * signal 触发时立即按取消结束，不必等底层请求自己返回
+ */
+export function awaitWithAbort<T>(promise: Promise<T>, signal?: AbortSignal): Promise<T> {
+  if (!signal) return promise;
+  if (signal.aborted) {
+    promise.catch(() => {});
+    return Promise.reject(new TranslatorAbortError());
+  }
+  return new Promise<T>((resolve, reject) => {
+    const onAbort = (): void => {
+      signal.removeEventListener('abort', onAbort);
+      reject(new TranslatorAbortError());
+    };
+    signal.addEventListener('abort', onAbort, { once: true });
+    promise.then(
+      (value) => {
+        signal.removeEventListener('abort', onAbort);
+        resolve(value);
+      },
+      (err) => {
+        signal.removeEventListener('abort', onAbort);
+        reject(err);
+      },
+    );
+  });
+}
+
 export function normalizeTranslatorError(
   err: unknown,
   engineId?: EngineId,
@@ -189,6 +238,9 @@ function createResponseReadTimeoutError(): TranslatorError {
 /**
  * 带超时控制的 fetch 封装。
  * 响应头返回后超时并未结束：剩余的超时保护交由 readResponseBody 接管，读取结束（或超时）后才清理
+ *
+ * 外部 signal 触发时以 TranslatorAbortError 作为中止原因：fetch 与响应体读取都会以它拒绝，
+ * 上层据此把「调用方取消」和「超时」（不带原因的 AbortError）区分开
  */
 export async function fetchWithTimeout(
   url: string,
@@ -198,10 +250,10 @@ export async function fetchWithTimeout(
   const controller = new AbortController();
   const externalSignal = init.signal;
 
-  const onExternalAbort = () => controller.abort();
+  const onExternalAbort = () => controller.abort(new TranslatorAbortError());
   if (externalSignal) {
     if (externalSignal.aborted) {
-      controller.abort();
+      controller.abort(new TranslatorAbortError());
     } else {
       externalSignal.addEventListener('abort', onExternalAbort, { once: true });
     }

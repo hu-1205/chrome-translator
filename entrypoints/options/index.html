@@ -138,6 +138,25 @@
             </div>
             <div id="theme-gallery" class="theme-gallery"></div>
           </div>
+
+          <div class="form-card" style="margin-top: 16px;">
+            <div>
+              <div class="form-label">品牌与划词图标</div>
+              <div class="form-desc">自定义划词悬浮球、弹窗与设置页左上角的图标：支持「胡」「翻」「译」预设，或上传本地图片（自动居中裁剪为正方形）</div>
+            </div>
+            <div id="brand-icon-gallery" class="brand-icon-gallery"></div>
+            <div class="brand-icon-upload-bar">
+              <input
+                type="file"
+                id="input-custom-brand-icon"
+                accept="image/png,image/jpeg,image/webp,image/gif"
+                hidden
+              />
+              <button type="button" id="btn-upload-brand-icon" class="btn-secondary">上传自定义图标</button>
+              <button type="button" id="btn-clear-brand-icon" class="btn-ghost" hidden>清除自定义图片</button>
+              <span id="brand-icon-feedback" class="feedback-text" hidden></span>
+            </div>
+          </div>
         </section>
 
         <!-- 2. 翻译引擎（BYOK） -->
